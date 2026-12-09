@@ -108,11 +108,15 @@ def test_price_book_unknown_model_with_fallback_resolves_via_fallback() -> None:
 #: (model, input_per_mtok, output_per_mtok, cache_read_per_mtok,
 #: cache_write_per_mtok), every row of tokenfuse's published price book,
 #: `contracts/tokenfuse-constants.json` `price_book.models` as tokenfuse
-#: main carries it after TAIPANBOX/tokenfuse#562 (2026-12-09), in the artifact's own order (sorted by
+#: main carries it after TAIPANBOX/tokenfuse#566 (2026-12-09), in the artifact's own order (sorted by
 #: model id). Converted from integer micro-USD per Mtok to USD per Mtok.
 #: estate-gates' C3 compares the same four rates against the same artifact;
 #: this list is the copy a verdryx test run can see without that repository.
 _EXPECTED_DEFAULT_ENTRIES = [
+    ("amazon.nova-2-lite-v1:0", 0.429, 3.597, 0.10725, 0.00),
+    ("amazon.nova-lite-v1:0", 0.078, 0.312, 0.0195, 0.078),
+    ("amazon.nova-micro-v1:0", 0.046, 0.184, 0.0115, 0.046),
+    ("amazon.nova-pro-v1:0", 1.05, 4.20, 0.2625, 1.05),
     ("anthropic.claude-fable-5", 11.00, 55.00, 1.10, 13.75),
     ("anthropic.claude-fable-5-1", 11.00, 55.00, 0.275, 13.75),
     ("anthropic.claude-fable-5-2", 8.80, 44.00, 0.22, 11.00),
@@ -178,6 +182,10 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("deepseek-v4-flash", 0.30, 1.20, 0.006, 0.30),
     ("deepseek-v4-flash-vision-exp", 0.30, 1.20, 0.006, 0.30),
     ("deepseek-v4-pro", 1.32, 3.96, 0.044, 1.32),
+    ("eu.amazon.nova-2-lite-v1:0", 0.429, 3.597, 0.10725, 0.00),
+    ("eu.amazon.nova-lite-v1:0", 0.078, 0.312, 0.0195, 0.078),
+    ("eu.amazon.nova-micro-v1:0", 0.046, 0.184, 0.0115, 0.046),
+    ("eu.amazon.nova-pro-v1:0", 1.05, 4.20, 0.2625, 1.05),
     ("eu.anthropic.claude-fable-5", 11.00, 55.00, 1.10, 13.75),
     ("eu.anthropic.claude-fable-5-1", 11.00, 55.00, 0.275, 13.75),
     ("eu.anthropic.claude-fable-5-2", 8.80, 44.00, 0.22, 11.00),
@@ -207,6 +215,7 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("gemini-4-neon", 3.00, 15.00, 0.15, 3.00),
     ("glm-5.1", 1.40, 4.40, 0.26, 1.40),
     ("glm-5.3", 1.40, 4.40, 0.26, 1.40),
+    ("global.amazon.nova-2-lite-v1:0", 0.39, 3.27, 0.0975, 0.00),
     ("global.anthropic.claude-fable-5", 10.00, 50.00, 1.00, 12.50),
     ("global.anthropic.claude-fable-5-1", 10.00, 50.00, 0.25, 12.50),
     ("global.anthropic.claude-fable-5-2", 8.00, 40.00, 0.20, 10.00),
@@ -267,6 +276,10 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("jp.anthropic.claude-sonnet-5-5", 2.20, 11.00, 0.11, 2.75),
     ("kimi-k3", 3.00, 15.00, 0.30, 3.00),
     ("o1", 15.00, 60.00, 7.50, 15.00),
+    ("openai.gpt-oss-120b", 0.20, 0.79, 0.20, 0.20),
+    ("openai.gpt-oss-120b-1:0", 0.20, 0.79, 0.20, 0.20),
+    ("openai.gpt-oss-20b", 0.09, 0.40, 0.09, 0.09),
+    ("openai.gpt-oss-20b-1:0", 0.09, 0.40, 0.09, 0.09),
     ("openai/gpt-4.1", 2.00, 8.00, 0.50, 2.00),
     ("openai/gpt-4.1-mini", 0.40, 1.60, 0.10, 0.40),
     ("openai/gpt-4.1-nano", 0.10, 0.40, 0.025, 0.10),
