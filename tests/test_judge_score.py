@@ -106,6 +106,25 @@ def test_a_reply_that_leads_with_a_count_is_refused_not_read_as_its_first_number
         _judge_with_reply("1 of 5 criteria met, 0.2")
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Of 10 steps, 7 were correct, score 3",
+        "З 10 кроків 7 правильні, оцінка 3",  # noqa: RUF001 -- the Cyrillic Ze is the text
+    ],
+    ids=["english", "ukrainian"],
+)
+def test_a_reply_with_a_step_count_and_a_score_in_prose_has_no_score(reply: str) -> None:
+    # The first-number parser read "10" here and clamped it to a perfect 1.0,
+    # when the reply's own score was 3 on some scale nobody declared. Neither
+    # number is the score line, so there is no score: a refusal, not a guess.
+    with pytest.raises(ValueError) as info:
+        _parse_judge_score(reply)
+    assert info.value.reason == "judge_no_score_line"
+    with pytest.raises(ValueError):
+        _judge_with_reply(reply)
+
+
 def test_an_out_of_range_score_is_refused_not_clamped() -> None:
     # A clamp turns 7 (out of 10, say) into a perfect 1.0, and -1 into a
     # confident 0.0. Neither is what the judge said.

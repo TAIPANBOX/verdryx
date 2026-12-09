@@ -201,6 +201,7 @@ def run_eval(
     agent_version: str | None = None,
     graders: dict[GraderKind, Grader | ToolTraceGrader] | None = None,
     typed_client: TypryxClient | None = None,
+    judge_via_typed: bool = False,
 ) -> EvalRun:
     """Grade every case in `evalset` and return the resulting EvalRun.
 
@@ -254,12 +255,16 @@ def run_eval(
     graders = (
         graders
         if graders is not None
-        else build_graders(judge_adapter=adapter, typed_client=typed_client)
+        else build_graders(
+            judge_adapter=adapter, typed_client=typed_client, judge_via_typed=judge_via_typed
+        )
     )
     run_id = str(uuid.uuid4())
-    typed_grader = graders.get(GraderKind.TYPED)
-    if isinstance(typed_grader, TypedGrader):
-        typed_grader.run_id = run_id
+    # Every grader that asks typryx carries this run's id, the typed one and a
+    # judge graded through typryx alike, so typryx's record joins to this run.
+    for configured in graders.values():
+        if isinstance(configured, TypedGrader):
+            configured.run_id = run_id
     started_at = datetime.now(tz=UTC)
     scores: list[Score] = []
     unanswered: list[Unanswered] = []
@@ -309,14 +314,10 @@ def run_eval(
             # passes straight through unchanged.
             unanswered.append(Unanswered(case_id=e.case_id, answer_id=e.answer_id, reason=e.reason))
             continue
-        scores.append(
-            Score(
-                case_id=case.id,
-                value=result.value,
-                tokens=completion_tokens + result.tokens,
-                cost_usd=completion_cost_usd + result.cost_usd,
-            )
-        )
+        score = result.to_score(case.id)
+        score.tokens = completion_tokens + result.tokens
+        score.cost_usd = completion_cost_usd + result.cost_usd
+        scores.append(score)
 
     finished_at = datetime.now(tz=UTC)
     return EvalRun(
@@ -347,6 +348,12 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
         evalset = EvalSet.load(args.evalset)
     except ValueError as e:
         _die(str(e))
+    if args.judge_via_typed and not args.typed_url:
+        _die(
+            "--judge-via-typed grades judged cases through typryx, and no typryx was named: "
+            "pass --typed-url too (and --typed-key-file), or drop --judge-via-typed to use "
+            "the LLM judge"
+        )
     adapter = _build_adapter(args.model, config)
     typed_client = _build_typed_client(args, config)
     try:
@@ -357,6 +364,7 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
             agent_id=args.agent_id,
             agent_version=args.agent_version,
             typed_client=typed_client,
+            judge_via_typed=args.judge_via_typed,
         )
     except TypryxError as e:
         # A refusal (its hourly cap, a bad key, an unknown template) or a
@@ -451,6 +459,7 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
             # confident "every case scored zero", the opposite fact from
             # "nothing could be asked at all".
             print(f"\n  mean score: unmeasured (0 of {run.cases_asked} answered)\n")
+        _print_served_by(run)
         if run.unanswered:
             reason_counts: dict[str, int] = {}
             for u in run.unanswered:
@@ -470,6 +479,38 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
         # with its daemon thread. See verdryx.otel's module docstring.
         if otlp is not None:
             otlp.wait()
+
+
+def _print_served_by(run: EvalRun) -> None:
+    """Name the backend and model that served the run's typed verdicts.
+
+    One line per served model, with its share of the typed scores, from what
+    typryx reported on each answer (`Score.served_model`). A verdict typryx
+    gave without naming its model is counted under its own line rather than
+    folded into another's. More than one served model in one run is said in
+    words: the run's mean then rests on two judges, and a later comparison
+    against it compares against a mixture.
+    """
+    typed = [s for s in run.scores if s.typed_template is not None]
+    if not typed:
+        return
+    served: dict[str, int] = {}
+    unreported = 0
+    for s in typed:
+        if s.served_model is None:
+            unreported += 1
+            continue
+        label = f"{s.served_backend or 'backend not reported'}/{s.served_model}"
+        served[label] = served.get(label, 0) + 1
+    for label, count in served.items():
+        print(f"  typed verdicts served by {label}: {count} of {len(typed)}")
+    if unreported:
+        print(
+            f"  typed verdicts whose model was not reported by typryx: {unreported} of {len(typed)}"
+        )
+    if len(served) > 1:
+        print("  served model changed during this run: its mean rests on more than one model")
+    print()
 
 
 def _cmd_baseline(args: argparse.Namespace, config: Config) -> None:
@@ -1110,6 +1151,15 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="ID",
         help="typryx template id to ask (default: eval.outcome_met)",
+    )
+    p_eval.add_argument(
+        "--judge-via-typed",
+        action="store_true",
+        help=(
+            "grade llm_judge cases through typryx (template eval.answer_quality, or the case's "
+            "own typed_template) instead of the LLM judge; needs --typed-url. The rubric is "
+            "not sent: typryx's eval templates take the task and the answer only"
+        ),
     )
     p_eval.add_argument(
         "--typed-timeout",

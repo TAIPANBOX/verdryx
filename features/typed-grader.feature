@@ -89,3 +89,59 @@ Feature: A typed verdict from typryx, and the human label back to it
     Given a typed timeout of zero, a negative number or a word
     When verdryx reads its arguments
     Then it refuses the argument by name before any request is made
+
+  @decided 2026-12-09: a judged case can be graded by typryx's typed
+  templates, which answer with a distribution over declared labels, instead
+  of a number in prose; the served model is kept with every typed score;
+  without typryx a judged case keeps the one declared score line. verdryx
+  never chooses typryx's backend (stub, openai-logprobs or jev).
+
+  # @test:test_a_typed_case_asks_the_template_it_names
+  Scenario: One eval set asks both templates, case by case
+    Given a typed case that names the template eval.answer_quality
+    When verdryx asks typryx about it
+    Then the question goes to eval.answer_quality and not to the default
+
+  # @test:test_a_typed_template_on_a_case_typryx_never_grades_is_refused
+  Scenario: A template on a case typryx never grades is refused
+    Given an exact-match case that names a typryx template
+    When the eval set is read
+    Then it is refused, because typryx would never be asked about that case
+
+  # @test:test_judge_via_typed_grades_a_judged_case_with_answer_quality
+  Scenario: A judged case graded through typryx asks how complete the answer is
+    Given verdryx is told to grade judged cases through typryx
+    When a judged case is graded
+    Then typryx's eval.answer_quality is asked with the task and the answer only
+    And the score is the probability-weighted level, not a number read from text
+
+  # @test:test_without_judge_via_typed_a_judged_case_reads_the_declared_line
+  Scenario: Without that choice a judged case keeps the declared score line
+    Given verdryx has a typryx address but is not told to grade judged cases through it
+    When a judged case is graded
+    Then the LLM judge grades it and typryx is not asked
+
+  # @test:test_eval_judge_via_typed_without_typed_url_dies_naming_both_flags
+  Scenario: Grading judged cases through typryx needs a typryx
+    Given verdryx is told to grade judged cases through typryx and given no typryx address
+    When the eval starts
+    Then it stops naming both flags, rather than quietly using the LLM judge
+
+  # @test:test_the_store_keeps_what_served_each_typed_score
+  Scenario: Every typed score keeps what served it
+    Given typryx answers with its backend, its model, the template version and a distribution
+    When the run is saved and read back
+    Then each typed score carries those four, and a deterministic score carries none
+
+  # @test:test_a_typed_answer_that_does_not_say_what_served_it_records_no_model
+  Scenario: A model typryx did not name is not filled in
+    Given typryx answers without naming its backend or model
+    When the case is graded
+    Then the score records no model, rather than a guessed one
+
+  # @test:test_eval_says_so_when_the_served_model_changed_inside_one_run
+  Scenario: A run whose verdicts came from two models says so
+    Given typryx serves one case of a run with one model and the next with another
+    When the run is printed
+    Then each served model is named with its share of the typed verdicts
+    And the run says its served model changed during the run
