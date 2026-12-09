@@ -145,3 +145,15 @@ Feature: A typed verdict from typryx, and the human label back to it
     When the run is printed
     Then each served model is named with its share of the typed verdicts
     And the run says its served model changed during the run
+
+  # @test:test_a_judged_case_graded_through_typryx_posts_no_label
+  Scenario: A judged case's reference answer is never sent as a label
+    Given a judged case with a reference answer, graded through typryx
+    When verdryx grades it
+    Then typryx is asked and no outcome is posted
+
+  # @test:test_a_score_answer_whose_levels_cannot_give_a_value_is_unanswered
+  Scenario: A score answer with a gap in its levels is not a score
+    Given typryx answers a score template with levels that skip one, or that sum past one
+    When verdryx grades the case
+    Then the case is unanswered with its reason, never a number

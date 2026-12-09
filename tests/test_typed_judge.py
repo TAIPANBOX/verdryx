@@ -415,3 +415,67 @@ def test_eval_names_a_typed_verdict_whose_model_typryx_did_not_report(
     _eval_mixed(typryx_fake, tmp_path)
     out = capsys.readouterr().out
     assert "not reported by typryx: 1 of 2" in out
+
+
+def test_a_judged_case_graded_through_typryx_posts_no_label(typryx_fake) -> None:
+    # A judged case's `expected` is a reference answer for the judge, not a
+    # yes, a no or a level: it is never sent to typryx as a truth.
+    typryx_fake.script("/v1/ask", 200, _score_answer())
+    graders = build_graders(typed_client=TypryxClient(typryx_fake.url, "k1"), judge_via_typed=True)
+    case = EvalCase(
+        id="j1",
+        prompt="capital of France?",
+        expected="Paris",
+        rubric="r",
+        grader=GraderKind.LLM_JUDGE,
+    )
+    result = graders[GraderKind.LLM_JUDGE].grade(case, "Paris")
+    assert result.value == pytest.approx(2.75 / 3)
+    assert [r["path"] for r in typryx_fake.requests] == ["/v1/ask"]
+
+
+@pytest.mark.parametrize(
+    ("levels", "reason"),
+    [
+        ({"1": 1.0, "3": 0.0}, "typed_levels_not_contiguous"),
+        ({"2": 0.5, "3": 0.5}, "typed_levels_not_contiguous"),
+        ({"0": 0.0, "1": 0.0, "2": 0.0, "3": 1.5}, "typed_value_out_of_range"),
+        ({"0": 0.5, "x": 0.5}, "typed_levels_not_contiguous"),
+    ],
+)
+def test_a_score_answer_whose_levels_cannot_give_a_value_is_unanswered(
+    typryx_fake, levels: dict[str, float], reason: str
+) -> None:
+    from verdryx.graders import TypedUnanswered
+
+    typryx_fake.script("/v1/ask", 200, _score_answer(levels=levels))
+    grader = TypedGrader(TypryxClient(typryx_fake.url, "k1"))
+    case = EvalCase(
+        id="q1", prompt="p", grader=GraderKind.TYPED, typed_template="eval.answer_quality"
+    )
+    with pytest.raises(TypedUnanswered) as info:
+        grader.grade(case, "a")
+    assert info.value.reason == reason
+
+
+def test_a_typed_template_on_a_judged_case_without_judge_via_typed_is_said(
+    tmp_path, capsys
+) -> None:
+    evalset = EvalSet(
+        id="j",
+        cases=[
+            EvalCase(
+                id="j1",
+                prompt="p",
+                rubric="r",
+                grader=GraderKind.LLM_JUDGE,
+                typed_template="eval.answer_quality",
+            )
+        ],
+    )
+    path = tmp_path / "j.json"
+    evalset.save(path)
+    main(["eval", str(path), "--model", "stub", "--db", str(tmp_path / "s.db")])
+    err = capsys.readouterr().err
+    assert "1 judged case(s) name a typed_template" in err
+    assert "--judge-via-typed" in err

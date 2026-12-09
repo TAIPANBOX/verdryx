@@ -63,13 +63,58 @@ def _run(run_id: str, model: str, hour: int, agent: str = "agent://acme/support"
 
 
 def test_one_model_throughout_is_no_swap() -> None:
-    report = detect_swaps([_call("claude-haiku-4-5", h) for h in range(5)])
+    report = detect_swaps([_call("claude-haiku-4-5", h) for h in range(6)])
     [subject] = report.subjects
     assert subject.subject == "agent://acme/support"
+    assert subject.measured
     assert not subject.swapped
     [served] = subject.models
     assert served.model == "claude-haiku-4-5"
-    assert served.calls == 5
+    assert served.calls == 6
+
+
+def test_two_models_mixed_throughout_is_a_mix_not_a_swap() -> None:
+    # A router splitting traffic A, B, A, B: neither model began or stopped.
+    calls = [_call("model-a" if h % 2 == 0 else "model-b", h) for h in range(12)]
+    [subject] = detect_swaps(calls).subjects
+    assert subject.measured
+    assert not subject.swapped
+    assert subject.new_models == []
+    assert subject.gone_models == []
+
+
+def test_a_mixed_agent_evaluated_on_one_of_its_models_is_not_due() -> None:
+    calls = [_call("model-a" if h % 2 == 0 else "model-b", h) for h in range(2, 14)]
+    [check] = rerun_checks(detect_swaps(calls), [_run("r1", "model-a", 0)])
+    assert not check.due
+
+
+def test_too_few_calls_to_tell_a_change_from_a_mix_is_unmeasured() -> None:
+    calls = [_call("m1", 0), _call("m1", 1), _call("m2", 2), _call("m2", 3)]
+    [subject] = detect_swaps(calls).subjects
+    assert not subject.measured
+    assert not subject.swapped
+    [check] = rerun_checks(detect_swaps(calls), [_run("r1", "m1", 0)])
+    assert not check.due
+    assert "too few" in check.reasons[0]
+
+
+def test_the_evaluated_model_whose_first_traced_call_follows_the_eval_is_not_new() -> None:
+    # The eval ran before the window's first call; the model it measured is
+    # the only one serving. That is the usual order, never a reason to rerun.
+    calls = [_call("claude-haiku-4-5", h) for h in range(2, 10)]
+    [check] = rerun_checks(detect_swaps(calls), [_run("r1", "claude-haiku-4-5", 0)])
+    assert not check.due
+
+
+def test_a_call_with_no_model_is_counted_and_names_no_model() -> None:
+    calls = [_call("m1", h) for h in range(6)] + [_call("", 7)]
+    report = detect_swaps(calls)
+    assert report.unnamed_calls == 1
+    [subject] = report.subjects
+    assert [m.model for m in subject.models] == ["m1"]
+    [check] = rerun_checks(report, [_run("r1", "m1", 0)])
+    assert not check.due
 
 
 def test_a_model_that_replaced_another_is_a_swap_with_its_first_hour() -> None:
@@ -85,7 +130,8 @@ def test_a_model_that_replaced_another_is_a_swap_with_its_first_hour() -> None:
 
 
 def test_calls_out_of_order_in_the_file_are_ordered_by_time() -> None:
-    calls = [_call("nova-2-lite", 5), _call("claude-haiku-4-5", 0), _call("nova-2-lite", 3)]
+    calls = [_call("nova-2-lite", h) for h in (5, 3, 4)]
+    calls += [_call("claude-haiku-4-5", h) for h in (2, 0, 1)]
     [subject] = detect_swaps(calls).subjects
     assert [m.model for m in subject.new_models] == ["nova-2-lite"]
     assert subject.new_models[0].first_seen_ms == T0 + 3 * HOUR
@@ -94,7 +140,7 @@ def test_calls_out_of_order_in_the_file_are_ordered_by_time() -> None:
 def test_a_refused_call_served_no_model_and_is_counted_apart() -> None:
     # A call the breaker or the policy plane refused never reached a model:
     # its `model` is what was asked for, not what served.
-    calls = [_call("claude-haiku-4-5", h) for h in range(3)]
+    calls = [_call("claude-haiku-4-5", h) for h in range(6)]
     calls.append(_call("claude-opus-5-5", 4, decision="budget_exceeded"))
     calls.append(_call("claude-opus-5-5", 5, decision="wardryx_hold"))
     report = detect_swaps(calls)
@@ -104,7 +150,7 @@ def test_a_refused_call_served_no_model_and_is_counted_apart() -> None:
 
 
 def test_a_call_nobody_can_attribute_is_counted_never_bucketed() -> None:
-    calls = [_call("claude-haiku-4-5", 0), _call("nova-2-lite", 1, agent="")]
+    calls = [_call("claude-haiku-4-5", h) for h in range(6)] + [_call("nova-2-lite", 1, agent="")]
     report = detect_swaps(calls)
     assert [s.subject for s in report.subjects] == ["agent://acme/support"]
     assert report.unattributed_calls == 1

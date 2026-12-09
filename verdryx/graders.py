@@ -915,9 +915,7 @@ class TypedGrader:
         if answer_type == "noul":
             value = float(probabilities["true"])
         elif answer_type == "score":
-            levels = sorted(((int(k), p) for k, p in probabilities.items()), key=lambda kv: kv[0])
-            n = len(levels)
-            value = 0.0 if n < 2 else sum(i * p for i, p in levels) / (n - 1)
+            value = _score_value(probabilities, case.id, response.get("answer_id", ""))
         elif answer_type == "choice":
             raise ValueError(
                 f"TypedGrader cannot score a choice template ({template!r}, "
@@ -929,7 +927,10 @@ class TypedGrader:
                 f"for template {template!r} (case_id={case.id!r})"
             )
 
-        if case.expected is not None:
+        # Only a typed case's `expected` is a label for typryx. A judged case
+        # graded through typryx carries a reference answer for the LLM judge
+        # there, which is no yes, no or level, and is never sent as a truth.
+        if case.expected is not None and case.grader == GraderKind.TYPED:
             truth = _typed_truth(answer_type, case.expected, case_id=case.id, template=template)
             self.client.post_outcome(response["answer_id"], truth, "verdryx:evalset")
 
@@ -939,12 +940,32 @@ class TypedGrader:
             cost_usd=float(cost_usd),
             served_backend=_reported(response, "backend"),
             served_model=_reported(response, "model"),
-            # The template typryx says it answered, falling back to the one
-            # asked: they are the same id whenever typryx answered at all.
-            typed_template=_reported(response, "template") or template,
+            # The template verdryx asked: its own record, not a report from
+            # typryx, so it is always known. The version is typryx's.
+            typed_template=template,
             typed_template_version=_reported(response, "template_version"),
             probabilities={str(k): float(p) for k, p in probabilities.items()},
         )
+
+
+def _score_value(probabilities: dict[str, Any], case_id: str, answer_id: str) -> float:
+    """A score answer's probability-weighted level, normalised to [0, 1].
+
+    The levels must be exactly "0".."n-1" with n >= 2: the normalisation
+    divides by n - 1, so a missing level would silently shrink the scale (a
+    reply of {"1": 1.0, "3": 0.0} would read as a perfect 1.0). Anything else,
+    or a value outside [0, 1] from probabilities that do not sum to one, is an
+    unanswered case with its reason, never a number (invariant 8)."""
+    try:
+        levels = sorted((int(k), float(p)) for k, p in probabilities.items())
+    except (TypeError, ValueError):
+        raise TypedUnanswered(case_id, answer_id, "typed_levels_not_contiguous") from None
+    if len(levels) < 2 or [i for i, _ in levels] != list(range(len(levels))):
+        raise TypedUnanswered(case_id, answer_id, "typed_levels_not_contiguous")
+    value = sum(i * p for i, p in levels) / (len(levels) - 1)
+    if not (math.isfinite(value) and 0.0 <= value <= 1.0):
+        raise TypedUnanswered(case_id, answer_id, "typed_value_out_of_range")
+    return value
 
 
 def _reported(response: dict[str, Any], field: str) -> str | None:

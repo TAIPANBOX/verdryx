@@ -68,3 +68,27 @@ Feature: verdryx notices when the model serving an agent changed after its last 
     Given an agent whose requests named a model carrying a command separator and a terminal escape
     When the report prints the command to rerun its eval
     Then the name is quoted as one word and its escape is written out, not sent to the terminal
+
+  # @test:test_two_models_mixed_throughout_is_a_mix_not_a_swap
+  Scenario: A router mixing two models throughout is no change
+    Given an agent whose calls alternate between two models for the whole window
+    When verdryx reads which models served the agent
+    Then neither model is new and neither stopped
+
+  # @test:test_the_evaluated_model_whose_first_traced_call_follows_the_eval_is_not_new
+  Scenario: The evaluated model is never new to its own eval
+    Given an eval that ran before the window's first call, of the only model serving
+    When verdryx compares the trace with the eval store
+    Then the agent's eval is not due
+
+  # @test:test_too_few_calls_to_tell_a_change_from_a_mix_is_unmeasured
+  Scenario: Too few calls to tell a change from a mix
+    Given an agent with fewer than six served calls across two models
+    When verdryx compares the trace with the eval store
+    Then it says there are too few calls to tell, and the eval is not due
+
+  # @test:test_a_call_with_no_model_is_counted_and_names_no_model
+  Scenario: A call with no model names no model
+    Given a served call whose model is empty
+    When verdryx reads which models served the agent
+    Then it is counted apart and no model named "" appears

@@ -36,6 +36,11 @@ from verdryx.models import EvalRun
 #: The trace columns a subject may be taken from.
 SUBJECT_FIELDS = ("agent_id", "key_id")
 
+#: Fewer served calls than this and a subject's model change cannot be told
+#: from a mix: with a third of six calls at each end, two calls of each model
+#: are the least that can say one stopped and another began.
+MIN_CALLS = 6
+
 
 class ServedCall(NamedTuple):
     """One traced call: when, which model it was sent to, whose, and what the
@@ -63,24 +68,51 @@ class ServedModel:
 class SubjectModels:
     """The models that served one subject, ordered by when each first served.
 
-    `first_ms` and `last_ms` bound the subject's own served calls. A model is
-    *new* when it first served after the subject's first call, and *gone* when
-    it last served before the subject's last call: both are changes inside the
-    window read, and a window that starts after a change cannot see it.
+    `first_ms` and `last_ms` bound the subject's own served calls. A change is
+    read from the subject's calls in time order, its first third against its
+    last third: a model is *new* when it served none of the first third and
+    some of the last, and *gone* when it served some of the first third and
+    none of the last. A router that mixes models (A, B, A, B) shows both at
+    both ends and is no change; a model taking over shows only at one end.
+    Both are changes inside the window read: a window that starts after a
+    change cannot see it.
+
+    Under MIN_CALLS served calls the subject is `measured=False`: a change and
+    a mix look the same in so few calls, and the report says so rather than
+    calling it either.
     """
 
     subject: str
     models: list[ServedModel]
     first_ms: int
     last_ms: int
+    calls: int = 0
+    head_models: frozenset[str] = frozenset()
+    tail_models: frozenset[str] = frozenset()
+
+    @property
+    def measured(self) -> bool:
+        return self.calls >= MIN_CALLS
 
     @property
     def new_models(self) -> list[ServedModel]:
-        return [m for m in self.models if m.first_seen_ms > self.first_ms]
+        if not self.measured:
+            return []
+        return [
+            m
+            for m in self.models
+            if m.model not in self.head_models and m.model in self.tail_models
+        ]
 
     @property
     def gone_models(self) -> list[ServedModel]:
-        return [m for m in self.models if m.last_seen_ms < self.last_ms]
+        if not self.measured:
+            return []
+        return [
+            m
+            for m in self.models
+            if m.model in self.head_models and m.model not in self.tail_models
+        ]
 
     @property
     def swapped(self) -> bool:
@@ -100,6 +132,9 @@ class SwapReport:
     unattributed_calls: int = 0
     #: No time on the row: it cannot say when a model served.
     untimed_calls: int = 0
+    #: No model on the row: it cannot say which model served, and an empty
+    #: name is never counted as a model.
+    unnamed_calls: int = 0
 
 
 @dataclass
@@ -146,20 +181,33 @@ def detect_swaps(calls: list[ServedCall], *, by: str = "agent_id") -> SwapReport
         if call.ts_millis is None:
             report.untimed_calls += 1
             continue
-        per_subject.setdefault(subject, {}).setdefault(call.model, []).append(call.ts_millis)
+        if not call.model:
+            report.unnamed_calls += 1
+            continue
+        per_subject.setdefault(subject, []).append((call.ts_millis, call.model))
 
     for subject in sorted(per_subject):
+        ordered = sorted(per_subject[subject])
+        times: dict[str, list[int]] = {}
+        for ts, model in ordered:
+            times.setdefault(model, []).append(ts)
         served = [
             ServedModel(model=m, first_seen_ms=min(ts), last_seen_ms=max(ts), calls=len(ts))
-            for m, ts in per_subject[subject].items()
+            for m, ts in times.items()
         ]
         served.sort(key=lambda m: (m.first_seen_ms, m.model))
+        third = len(ordered) // 3
         report.subjects.append(
             SubjectModels(
                 subject=subject,
                 models=served,
-                first_ms=min(m.first_seen_ms for m in served),
-                last_ms=max(m.last_seen_ms for m in served),
+                first_ms=ordered[0][0],
+                last_ms=ordered[-1][0],
+                calls=len(ordered),
+                head_models=frozenset(m for _, m in ordered[:third]),
+                tail_models=frozenset(m for _, m in ordered[len(ordered) - third :])
+                if third
+                else frozenset(),
             )
         )
     return report
@@ -171,13 +219,16 @@ def rerun_checks(report: SwapReport, runs: list[EvalRun]) -> list[RerunCheck]:
     The agent's last eval run is its most recently started run in `runs`
     (`EvalRun.agent_id` equal to the subject). Due when either:
 
-    - a model first served the agent after that run started: the run never
-      saw it;
-    - the model that run evaluated served the agent and then stopped before
-      the agent's last call: the run measured a model no longer serving it.
+    - a model new in the window (`SubjectModels.new_models`), other than the
+      one that run evaluated, first served the agent after that run started:
+      the run never saw it;
+    - the model that run evaluated is gone from the window
+      (`SubjectModels.gone_models`): the run measured a model no longer
+      serving it.
 
     An agent with no eval run is named as such and is neither due nor fine:
-    there is no graded set to repeat. A run's model that never appears in the
+    there is no graded set to repeat. An agent with too few calls to tell a
+    change from a mix is said to be that, and is not due. A run's model that never appears in the
     trace at all is not a reason on its own, since `verdryx eval --model` and
     the gateway may name one model differently.
 
@@ -202,9 +253,26 @@ def rerun_checks(report: SwapReport, runs: list[EvalRun]) -> list[RerunCheck]:
             )
             continue
         last = max(own, key=lambda r: r.started_at)
+        if not subject.measured:
+            checks.append(
+                RerunCheck(
+                    subject=subject.subject,
+                    due=False,
+                    reasons=[
+                        f"too few served calls to tell a change from a mix "
+                        f"({subject.calls}, fewer than {MIN_CALLS})"
+                    ],
+                    last_run_id=last.id,
+                    last_run_model=last.model,
+                    last_run_started=last.started_at,
+                )
+            )
+            continue
         started_ms = int(last.started_at.timestamp() * 1000)
         reasons: list[str] = []
-        newer = [m for m in subject.models if m.first_seen_ms > started_ms]
+        newer = [
+            m for m in subject.new_models if m.first_seen_ms > started_ms and m.model != last.model
+        ]
         for m in newer:
             reasons.append(
                 f"{m.model} began serving this agent at {iso_ms(m.first_seen_ms)}, after "
@@ -247,9 +315,12 @@ def report_dict(report: SwapReport, checks: list[RerunCheck] | None) -> dict[str
         "refused_calls": report.refused_calls,
         "unattributed_calls": report.unattributed_calls,
         "untimed_calls": report.untimed_calls,
+        "unnamed_calls": report.unnamed_calls,
         "subjects": [
             {
                 "subject": s.subject,
+                "measured": s.measured,
+                "calls": s.calls,
                 "swapped": s.swapped,
                 "models": [model_dict(m) for m in s.models],
                 "new_models": [model_dict(m) for m in s.new_models],

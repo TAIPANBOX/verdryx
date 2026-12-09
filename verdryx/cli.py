@@ -359,6 +359,16 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
             "pass --typed-url too (and --typed-key-file), or drop --judge-via-typed to use "
             "the LLM judge"
         )
+    if not args.judge_via_typed:
+        named = [c for c in evalset.cases if c.grader == GraderKind.LLM_JUDGE and c.typed_template]
+        if named:
+            # Said, not refused: one set is meant to run with typryx or without
+            # it, and without it a judged case keeps the LLM judge's score line.
+            print(
+                f"verdryx: {len(named)} judged case(s) name a typed_template; without "
+                "--judge-via-typed the LLM judge grades them and the template is not asked",
+                file=sys.stderr,
+            )
     adapter = _build_adapter(args.model, config)
     typed_client = _build_typed_client(args, config)
     try:
@@ -765,12 +775,18 @@ def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
     print(f"\nModels serving each {args.by} -- {args.traces}\n")
     print(
         f"  calls read: {report.calls_read}   refused (served no model): {report.refused_calls}   "
-        f"unattributed: {report.unattributed_calls}   no time: {report.untimed_calls}\n"
+        f"unattributed: {report.unattributed_calls}   no time: {report.untimed_calls}   "
+        f"no model: {report.unnamed_calls}\n"
     )
     if not report.subjects:
         print("  no served call carried a subject: nothing to compare\n")
     for subject in report.subjects:
-        state = "model changed" if subject.swapped else "one model throughout"
+        if not subject.measured:
+            state = f"too few calls to tell ({subject.calls})"
+        elif subject.swapped:
+            state = "model changed"
+        else:
+            state = "no change" if len(subject.models) > 1 else "one model throughout"
         print(f"  {_inert(subject.subject)}  ({state})")
         new = {m.model for m in subject.new_models}
         gone = {m.model for m in subject.gone_models}

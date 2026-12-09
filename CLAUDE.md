@@ -400,9 +400,13 @@ an absent invariant.
     `llm_judge` cases to typryx's `eval.answer_quality` (or the case's own
     `typed_template`) only beside `--typed-url`, and `build_graders` refuses
     `judge_via_typed` with no typryx rather than falling back to the judge.
-    `Score.served_backend`, `served_model`, `typed_template`,
-    `typed_template_version` and `probabilities` come from typryx's own answer
-    record and are None when it did not report them, never a guess; the
+    `Score.served_backend`, `served_model`, `typed_template_version` and
+    `probabilities` come from typryx's own answer record and are None when it
+    did not report them, never a guess; `typed_template` is the template
+    verdryx asked, its own record. A score answer's levels must be exactly
+    "0".."n-1" and give a value in [0, 1], or the case is unanswered with its
+    reason. A judged case's `expected` is never posted to typryx as a label:
+    only a typed case's is. The
     `scores` columns that hold them are nullable and added by `ALTER TABLE` on
     an older store, so no historical row gains a model it never had.
     *(test: every scenario `@decided 2026-12-09` in
@@ -416,10 +420,14 @@ an absent invariant.
     changes, the graded set is due again; the first step detects and reports
     it. `verdryx model-swaps` reads the `model` column tokenfuse writes after
     its router, groups by `agent_id` or `key_id` (no route column exists, and
-    none is invented: invariant 4), counts refused and unattributed calls
-    apart, and against the store marks an agent's eval due when a model first
-    served it after its last eval run or the evaluated model stopped serving
-    it. It prints the `verdryx eval` command and runs nothing: a rerun is a
+    none is invented: invariant 4), counts refused, unattributed, untimed and
+    unnamed calls apart, and reads a change from the first third of a
+    subject's calls against the last third: new is absent from the first and
+    present in the last, gone the reverse, so a router mixing two models is no
+    change. Under six served calls a subject is unmeasured and never due.
+    Against the store an agent's eval is due when a new model, other than the
+    evaluated one, first served it after its last eval run, or the evaluated
+    model is gone. It prints the `verdryx eval` command and runs nothing: a rerun is a
     priced call (invariant 5). A trace with no `model` column is refused,
     not read as "no change".
     *(test: every scenario of `features/model-swaps.feature` bound, the tests

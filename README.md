@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11+-3776AB.svg)
-![tests](https://img.shields.io/badge/tests-921-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-932-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-1%20(mvp)-success.svg)
 
@@ -382,12 +382,16 @@ verdryx model-swaps --traces "$TOKENFUSE_DATA_DIR" --db verdryx.db
 
 For each agent (`--by key_id` for keys) it lists the models that served it,
 their calls and first and last times, and marks a model `new since` or
-`stopped after` inside the window read. Against the eval store, an agent's
-eval is due when a model began serving it after its last eval run, or the
-model that run evaluated stopped serving it; an agent with no eval run is
-named as such. A call the gateway refused served no model and is counted
-apart, and a call with no agent is counted and put under nobody. `--json`
-prints the same facts.
+`stopped after` inside the window read. A change is read from the first third
+of the agent's calls against the last third: a model absent from the first
+and present in the last is new, the reverse is gone, and a router that mixes
+two models throughout is no change. Under six served calls an agent is
+reported as too few to tell. Against the eval store, an agent's eval is due
+when a new model, other than the one its last eval measured, began serving it
+after that eval, or the model that eval measured is gone; an agent with no
+eval run is named as such. A call the gateway refused served no model, and a
+call with no agent, no time or no model is counted apart and put under
+nobody. `--json` prints the same facts.
 
 It reports and does not rerun: a rerun calls the model under evaluation,
 which is priced, so the report prints the `verdryx eval` command for the new
