@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11+-3776AB.svg)
-![tests](https://img.shields.io/badge/tests-870-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-915-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-1%20(mvp)-success.svg)
 
@@ -338,6 +338,62 @@ it was given, `source: "verdryx:evalset"`, so `typryx calibration` can score
 it later. No flag gates this half; posting an outcome is unpriced, and a
 label that does not fit the question's type is refused before anything is
 posted, never guessed.
+
+### Both templates in one set, and a judge that answers with a distribution
+
+One eval set can ask both of typryx's eval templates: a typed case names its
+own with `"typed_template": "eval.answer_quality"` (how complete is the answer,
+a level from 0 to 3) or `"eval.outcome_met"` (was the outcome met, yes or no),
+and a case that names none asks `--typed-template`. The field is refused on a
+case typryx never grades, so an exact-match case cannot read as a typed one.
+
+`--judge-via-typed`, beside `--typed-url`, grades `llm_judge` cases through
+typryx too: `eval.answer_quality` unless the case names its own template, and
+the value is the probability-weighted level, never a number read out of text.
+The rubric stays in verdryx, because typryx's eval templates take the task and
+the answer only. Without the flag a judged case goes to the LLM judge and its
+one declared `SCORE:` line (invariant 18); with the flag and no `--typed-url`,
+`verdryx eval` stops and names both flags rather than quietly using the judge.
+
+Every typed score keeps what typryx said about itself: the backend and model
+that served it, the template and its version, and the label distribution, in
+the store's `scores` table (nullable columns, added in place on an older
+store) and in the printout:
+
+```
+  typed verdicts served by jev/jev-1.14.0: 40 of 40
+```
+
+When two models served one run, both are named with their shares and the run
+says `served model changed during this run`. A model typryx did not report is
+counted as such, never filled in. verdryx does not choose typryx's backend
+(stub, openai-logprobs or jev): that is typryx's configuration.
+
+## Model changes and an eval that is due again
+
+A router, a model table or a provider can move an agent's traffic to another
+model, and the eval that proved the old one good enough then measures
+something no longer running. tokenfuse writes the model each call was sent to,
+after its router, into the trace; `verdryx model-swaps` reads it:
+
+```sh
+verdryx model-swaps --traces "$TOKENFUSE_DATA_DIR" --db verdryx.db
+```
+
+For each agent (`--by key_id` for keys) it lists the models that served it,
+their calls and first and last times, and marks a model `new since` or
+`stopped after` inside the window read. Against the eval store, an agent's
+eval is due when a model began serving it after its last eval run, or the
+model that run evaluated stopped serving it; an agent with no eval run is
+named as such. A call the gateway refused served no model and is counted
+apart, and a call with no agent is counted and put under nobody. `--json`
+prints the same facts.
+
+It reports and does not rerun: a rerun calls the model under evaluation,
+which is priced, so the report prints the `verdryx eval` command for the new
+model and the `verdryx drift` comparison to follow it. The trace has no route
+column, so the subject is the agent or the key, not a route name invented
+here.
 
 ---
 
@@ -907,6 +963,8 @@ slipping?
 - [x] Eval runner (`verdryx eval`): `EvalSet`/`EvalCase` loader, per-case grading, `EvalRun` persisted to SQLite
 - [x] Six graders: `ExactGrader`, `RegexGrader`, `OutcomeTagGrader`, `LLMJudgeGrader`, `ToolTraceGrader`, `TypedGrader`
 - [x] Typed verdict from typryx (`--typed-url`): asks an optional, separate service a typed question about a case's output instead of a priced judge writing a number in prose; posts a human label in the eval set back to typryx's own calibration when the case has `expected`; opt-in only, no environment variable enables it on its own
+- [x] Typed judge: `typed_template` per case (`eval.answer_quality`, `eval.outcome_met`), `--judge-via-typed` for `llm_judge` cases, and the served backend, model, template version and distribution kept with every typed score
+- [x] Model changes (`verdryx model-swaps`): which model served each agent in a tokenfuse trace, and whether its eval is due again; reports the rerun command, runs nothing priced
 - [x] Tool-call accuracy (`tool_trace`): single-turn, no-execution grading of a model's own ordered `tool_use` names via `LLMAdapter.complete_with_tools`, exact-match/LCS-partial-credit scoring, drift/baselines work on its scores unchanged
 - [x] `StubLLMAdapter` (deterministic, offline, used by CI) and `AnthropicAdapter` (real Messages API, `base_url` proxy support, prompt-injection-resistant judge wrapping)
 - [x] Judge call pricing: `verdryx.pricing.PriceBook`, a dependency-free port of TokenFuse's default price book, populates `Score.cost_usd` for `llm_judge` cases
