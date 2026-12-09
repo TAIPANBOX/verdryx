@@ -348,3 +348,69 @@ def test_a_hostile_model_name_cannot_inject_into_the_printed_command_or_the_term
     out = capsys.readouterr().out
     assert "\x1b" not in out
     assert "--model 'nova; touch /tmp/pwned \\x1b[2J' --agent-id a1" in out
+
+
+def test_model_swaps_by_key_reports_keys_and_compares_no_eval(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    pa, pq = pyarrow_and_parquet
+    _swapped_trace(pa, pq, tmp_path)
+    main(
+        ["model-swaps", "--traces", str(tmp_path), "--by", "key_id", "--db", str(tmp_path / "s.db")]
+    )
+    out = capsys.readouterr().out
+    assert "k-1  (model changed)" in out
+    assert "eval store not compared: eval runs are attributed by agent_id" in out
+    assert not (tmp_path / "s.db").exists()
+
+
+def test_model_swaps_with_no_store_file_says_so_and_creates_none(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    pa, pq = pyarrow_and_parquet
+    _swapped_trace(pa, pq, tmp_path)
+    db = tmp_path / "missing.db"
+    main(["model-swaps", "--traces", str(tmp_path), "--db", str(db)])
+    out = capsys.readouterr().out
+    assert f"no eval store at {db}: nothing to compare against" in out
+    assert not db.exists()
+
+
+def test_model_swaps_with_only_refused_calls_says_nothing_was_compared(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    pa, pq = pyarrow_and_parquet
+    _write_trace(
+        pa,
+        pq,
+        tmp_path / "t.parquet",
+        [{"ts_millis": T0, "model": "m", "agent_id": "a", "decision": "wardryx_deny"}],
+    )
+    main(["model-swaps", "--traces", str(tmp_path / "t.parquet"), "--no-store"])
+    out = capsys.readouterr().out
+    assert "refused (served no model): 1" in out
+    assert "no served call carried a subject: nothing to compare" in out
+
+
+def test_model_swaps_on_a_trace_with_no_model_column_dies_naming_it(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    pa, pq = pyarrow_and_parquet
+    _write_trace(pa, pq, tmp_path / "t.parquet", [{"ts_millis": T0, "agent_id": "a"}])
+    with pytest.raises(SystemExit):
+        main(["model-swaps", "--traces", str(tmp_path / "t.parquet"), "--no-store"])
+    assert "no 'model' column" in capsys.readouterr().err
+
+
+def test_model_swaps_names_an_agent_whose_eval_is_current(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    pa, pq = pyarrow_and_parquet
+    _swapped_trace(pa, pq, tmp_path)
+    db = tmp_path / "s.db"
+    with Store.open(db) as store:
+        store.save_run(_run("r-new", "nova-2-lite", 5))
+    main(["model-swaps", "--traces", str(tmp_path), "--db", str(db)])
+    out = capsys.readouterr().out
+    assert "agent://acme/support: no model change since the last eval" in out
+    assert "eval due" not in out
