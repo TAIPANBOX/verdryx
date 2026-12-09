@@ -250,6 +250,66 @@ def read_parquet(path: str | Path) -> list[dict[str, Any]]:
     return [_cost_projection(r) for r in _read_parquet_records(path)]
 
 
+#: The column tokenfuse writes the model a call was sent to: the request's
+#: own model, or the one its router rewrote the request to (tokenfuse's
+#: crates/gateway/src/proxy.rs sets `parsed.model` to the chosen model before
+#: the CallRecord is built). Read only by `read_served_models`.
+_PARQUET_MODEL_COLUMN = "model"
+
+
+def read_served_models(path: str | Path) -> list[Any]:
+    """Read which model each traced call was sent to, for `verdryx.swaps`.
+
+    One `swaps.ServedCall` per row, in file order, from five of tokenfuse's
+    trace columns: `ts_millis`, `model`, `agent_id`, `key_id` and `decision`.
+    No reduction: a model change is a fact about calls, not about runs.
+
+    A missing `agent_id`, `key_id` or `decision` column, or a null cell in one,
+    reads as "" (unattributed, or not refused), the same as `read_parquet`. A
+    null `ts_millis` reads as None and `swaps.detect_swaps` counts the row
+    apart. A trace with no `model` column at all is refused with ValueError:
+    every answer this reader exists for would otherwise be "no change" over
+    data that was never there.
+
+    Raises:
+        ImportError: If pyarrow is not installed.
+        ValueError: If a file has no `model` column.
+    """
+    from verdryx.swaps import ServedCall
+
+    pq = _pyarrow_parquet()
+    calls: list[ServedCall] = []
+    for file_path in _parquet_file_paths(path):
+        table = pq.read_table(file_path)
+        columns = set(table.column_names)
+        if _PARQUET_MODEL_COLUMN not in columns:
+            raise ValueError(
+                f"{file_path}: no {_PARQUET_MODEL_COLUMN!r} column, so nothing says which model "
+                "served a call; is this a tokenfuse trace?"
+            )
+        n = table.num_rows
+
+        def column(name: str, rows: int = n, have: set[str] = columns, t: Any = table) -> list[Any]:
+            return t.column(name).to_pylist() if name in have else [None] * rows
+
+        ts = column(_PARQUET_TS_COLUMN)
+        models = column(_PARQUET_MODEL_COLUMN)
+        agents = column(_PARQUET_AGENT_ID_COLUMN)
+        keys = column(_PARQUET_KEY_ID_COLUMN)
+        decisions = column(_PARQUET_DECISION_COLUMN)
+        for i in range(n):
+            calls.append(
+                ServedCall(
+                    ts_millis=ts[i],
+                    model=models[i] or "",
+                    agent_id=agents[i] or "",
+                    key_id=keys[i] or "",
+                    decision=decisions[i] or "",
+                )
+            )
+    return calls
+
+
 def _read_parquet_records(path: str | Path) -> list[dict[str, Any]]:
     """The shared body: read every column, reduce once."""
     pq = _pyarrow_parquet()

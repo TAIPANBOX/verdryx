@@ -5,13 +5,16 @@ Usage::
     verdryx eval <evalset.json> --model MODEL [--db PATH] [--events PATH]
                                  [--agent-id ID]
                                  [--typed-url URL [--typed-key-file PATH]
-                                  [--typed-template ID] [--typed-timeout SECONDS]]
+                                  [--typed-template ID] [--typed-timeout SECONDS]
+                                  [--judge-via-typed]]
     verdryx baseline <run_id> [--db PATH] [--label LABEL]
     verdryx drift --baseline ID [--db PATH] [--window N] [--threshold F]
                    [--events PATH] [--agent-id ID]
     verdryx cost-per-correct --input <ndjson-or-csv-or-parquet>
     verdryx cost-per-correct --traces <dir-of-parquet-segments>
     verdryx slo --traces <dir-of-parquet-segments> [--scores-db PATH] [--db PATH]
+    verdryx model-swaps --traces <dir-of-parquet-segments> [--by agent_id|key_id]
+                        [--db PATH | --no-store] [--json]
     verdryx findings list [--db PATH] [--status open|closed|all] [--agent-id ID]
     verdryx findings show <id-or-prefix> [--db PATH]
     verdryx findings fix <id-or-prefix> --note TEXT [--version V] [--db PATH]
@@ -42,8 +45,10 @@ graders.TypedGrader for what a typed case sends and gets back.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
+import shlex
 import sys
 import time
 import uuid
@@ -201,6 +206,7 @@ def run_eval(
     agent_version: str | None = None,
     graders: dict[GraderKind, Grader | ToolTraceGrader] | None = None,
     typed_client: TypryxClient | None = None,
+    judge_via_typed: bool = False,
 ) -> EvalRun:
     """Grade every case in `evalset` and return the resulting EvalRun.
 
@@ -254,12 +260,16 @@ def run_eval(
     graders = (
         graders
         if graders is not None
-        else build_graders(judge_adapter=adapter, typed_client=typed_client)
+        else build_graders(
+            judge_adapter=adapter, typed_client=typed_client, judge_via_typed=judge_via_typed
+        )
     )
     run_id = str(uuid.uuid4())
-    typed_grader = graders.get(GraderKind.TYPED)
-    if isinstance(typed_grader, TypedGrader):
-        typed_grader.run_id = run_id
+    # Every grader that asks typryx carries this run's id, the typed one and a
+    # judge graded through typryx alike, so typryx's record joins to this run.
+    for configured in graders.values():
+        if isinstance(configured, TypedGrader):
+            configured.run_id = run_id
     started_at = datetime.now(tz=UTC)
     scores: list[Score] = []
     unanswered: list[Unanswered] = []
@@ -309,14 +319,10 @@ def run_eval(
             # passes straight through unchanged.
             unanswered.append(Unanswered(case_id=e.case_id, answer_id=e.answer_id, reason=e.reason))
             continue
-        scores.append(
-            Score(
-                case_id=case.id,
-                value=result.value,
-                tokens=completion_tokens + result.tokens,
-                cost_usd=completion_cost_usd + result.cost_usd,
-            )
-        )
+        score = result.to_score(case.id)
+        score.tokens = completion_tokens + result.tokens
+        score.cost_usd = completion_cost_usd + result.cost_usd
+        scores.append(score)
 
     finished_at = datetime.now(tz=UTC)
     return EvalRun(
@@ -347,6 +353,22 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
         evalset = EvalSet.load(args.evalset)
     except ValueError as e:
         _die(str(e))
+    if args.judge_via_typed and not args.typed_url:
+        _die(
+            "--judge-via-typed grades judged cases through typryx, and no typryx was named: "
+            "pass --typed-url too (and --typed-key-file), or drop --judge-via-typed to use "
+            "the LLM judge"
+        )
+    if not args.judge_via_typed:
+        named = [c for c in evalset.cases if c.grader == GraderKind.LLM_JUDGE and c.typed_template]
+        if named:
+            # Said, not refused: one set is meant to run with typryx or without
+            # it, and without it a judged case keeps the LLM judge's score line.
+            print(
+                f"verdryx: {len(named)} judged case(s) name a typed_template; without "
+                "--judge-via-typed the LLM judge grades them and the template is not asked",
+                file=sys.stderr,
+            )
     adapter = _build_adapter(args.model, config)
     typed_client = _build_typed_client(args, config)
     try:
@@ -357,6 +379,7 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
             agent_id=args.agent_id,
             agent_version=args.agent_version,
             typed_client=typed_client,
+            judge_via_typed=args.judge_via_typed,
         )
     except TypryxError as e:
         # A refusal (its hourly cap, a bad key, an unknown template) or a
@@ -451,6 +474,7 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
             # confident "every case scored zero", the opposite fact from
             # "nothing could be asked at all".
             print(f"\n  mean score: unmeasured (0 of {run.cases_asked} answered)\n")
+        _print_served_by(run)
         if run.unanswered:
             reason_counts: dict[str, int] = {}
             for u in run.unanswered:
@@ -470,6 +494,38 @@ def _cmd_eval(args: argparse.Namespace, config: Config) -> None:
         # with its daemon thread. See verdryx.otel's module docstring.
         if otlp is not None:
             otlp.wait()
+
+
+def _print_served_by(run: EvalRun) -> None:
+    """Name the backend and model that served the run's typed verdicts.
+
+    One line per served model, with its share of the typed scores, from what
+    typryx reported on each answer (`Score.served_model`). A verdict typryx
+    gave without naming its model is counted under its own line rather than
+    folded into another's. More than one served model in one run is said in
+    words: the run's mean then rests on two judges, and a later comparison
+    against it compares against a mixture.
+    """
+    typed = [s for s in run.scores if s.typed_template is not None]
+    if not typed:
+        return
+    served: dict[str, int] = {}
+    unreported = 0
+    for s in typed:
+        if s.served_model is None:
+            unreported += 1
+            continue
+        label = _inert(f"{s.served_backend or 'backend not reported'}/{s.served_model}")
+        served[label] = served.get(label, 0) + 1
+    for label, count in served.items():
+        print(f"  typed verdicts served by {label}: {count} of {len(typed)}")
+    if unreported:
+        print(
+            f"  typed verdicts whose model was not reported by typryx: {unreported} of {len(typed)}"
+        )
+    if len(served) > 1:
+        print("  served model changed during this run: its mean rests on more than one model")
+    print()
 
 
 def _cmd_baseline(args: argparse.Namespace, config: Config) -> None:
@@ -665,6 +721,109 @@ def _cmd_cost_per_correct(args: argparse.Namespace, _config: Config) -> None:
         f"  {report.overall.outcome:<20} {report.overall.count:>6} "
         f"${report.overall.total_cost_usd:>10.2f} ${report.overall.mean_cost_usd:>8.4f}\n"
     )
+
+
+def _inert(text: str) -> str:
+    """A trace-derived string made safe to print: every character that is not
+    printable (a terminal escape, a newline, a NUL) is written as its x or u
+    escape. A model name is whatever an agent put in its request body, and an
+    agent id comes from outside too; neither gets to move the cursor, clear
+    the screen or start a new line in an operator's terminal."""
+    return "".join(
+        c if c.isprintable() else (f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}")
+        for c in text
+    )
+
+
+def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
+    """Which model served each agent, and whether its graded set is due again.
+
+    Reads tokenfuse's trace, never writes it, and never reruns an eval: a rerun
+    is priced, so the report prints the command instead (invariant 5).
+    """
+    from verdryx.costper import _parquet_file_paths, read_served_models
+    from verdryx.swaps import detect_swaps, iso_ms, report_dict, rerun_checks
+
+    if not _parquet_file_paths(args.traces) or not Path(args.traces).exists():
+        _die(f"--traces {args.traces}: no Parquet trace there, so nothing was read")
+    try:
+        calls = read_served_models(args.traces)
+        report = detect_swaps(calls, by=args.by)
+    except (ValueError, ImportError) as e:
+        _die(str(e))
+
+    checks = None
+    store_note = ""
+    if args.no_store:
+        store_note = "eval store not read (--no-store)"
+    elif args.by != "agent_id":
+        store_note = "eval store not compared: eval runs are attributed by agent_id"
+    else:
+        db_path = args.db or config.db_path
+        if not Path(db_path).exists():
+            store_note = f"no eval store at {db_path}: nothing to compare against"
+        else:
+            with Store.open(db_path) as store:
+                checks = rerun_checks(report, store.list_runs())
+
+    if args.json:
+        data = report_dict(report, checks)
+        data["store"] = store_note or None
+        print(json.dumps(data, indent=2))
+        return
+
+    print(f"\nModels serving each {args.by} -- {args.traces}\n")
+    print(
+        f"  calls read: {report.calls_read}   refused (served no model): {report.refused_calls}   "
+        f"unattributed: {report.unattributed_calls}   no time: {report.untimed_calls}   "
+        f"no model: {report.unnamed_calls}\n"
+    )
+    if not report.subjects:
+        print("  no served call carried a subject: nothing to compare\n")
+    for subject in report.subjects:
+        if not subject.measured:
+            state = f"too few calls to tell ({subject.calls})"
+        elif subject.swapped:
+            state = "model changed"
+        else:
+            state = "no change" if len(subject.models) > 1 else "one model throughout"
+        print(f"  {_inert(subject.subject)}  ({state})")
+        new = {m.model for m in subject.new_models}
+        gone = {m.model for m in subject.gone_models}
+        for m in subject.models:
+            marks = []
+            if m.model in new:
+                marks.append(f"new since {iso_ms(m.first_seen_ms)}")
+            if m.model in gone:
+                marks.append(f"stopped after {iso_ms(m.last_seen_ms)}")
+            mark = f"  [{'; '.join(marks)}]" if marks else ""
+            print(
+                f"    {_inert(m.model):<32} {m.calls:>6} calls  "
+                f"{iso_ms(m.first_seen_ms)} .. {iso_ms(m.last_seen_ms)}{mark}"
+            )
+        print()
+    if store_note:
+        print(f"  {store_note}\n")
+    for check in checks or []:
+        if check.due:
+            print(
+                f"  eval due: {check.last_run_id} evaluated {_inert(check.last_run_model or '')} "
+                f"for {_inert(check.subject)}"
+            )
+            for reason in check.reasons:
+                print(f"    - {_inert(reason)}")
+            # Printed to be copied into a shell, so every value from the trace
+            # is quoted as one word as well as made inert.
+            for model in check.new_models or [check.last_run_model or ""]:
+                print(
+                    f"    run: verdryx eval <evalset> --model {shlex.quote(_inert(model))} "
+                    f"--agent-id {shlex.quote(_inert(check.subject))}"
+                )
+            print(f"    then: verdryx drift --baseline <baseline of {check.last_run_id}>")
+        else:
+            print(f"  {_inert(check.subject)}: {_inert(check.reasons[0])}")
+    if checks:
+        print()
 
 
 def _scores_from_store(args: argparse.Namespace) -> list[dict[str, Any]] | None:
@@ -1112,6 +1271,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="typryx template id to ask (default: eval.outcome_met)",
     )
     p_eval.add_argument(
+        "--judge-via-typed",
+        action="store_true",
+        help=(
+            "grade llm_judge cases through typryx (template eval.answer_quality, or the case's "
+            "own typed_template) instead of the LLM judge; needs --typed-url. The rubric is "
+            "not sent: typryx's eval templates take the task and the answer only"
+        ),
+    )
+    p_eval.add_argument(
         "--typed-timeout",
         type=_positive_seconds,
         default=None,
@@ -1357,6 +1525,30 @@ def _build_parser() -> argparse.ArgumentParser:
     p_p_list = principal_sub.add_parser("list", help="the registered principals")
     p_p_list.add_argument("--db", default=None, metavar="PATH")
 
+    p_swaps = sub.add_parser(
+        "model-swaps",
+        help="which model served each agent in a tokenfuse trace, and whether its eval is due again",
+    )
+    p_swaps.add_argument(
+        "--traces",
+        required=True,
+        metavar="PATH",
+        help="a tokenfuse Parquet trace file, or a directory of them (TOKENFUSE_DATA_DIR)",
+    )
+    p_swaps.add_argument(
+        "--by",
+        choices=("agent_id", "key_id"),
+        default="agent_id",
+        help="the trace column a subject is taken from (default: agent_id)",
+    )
+    p_swaps.add_argument(
+        "--db", default=None, metavar="PATH", help="SQLite store path (default: $VERDRYX_DB)"
+    )
+    p_swaps.add_argument(
+        "--no-store", action="store_true", help="report the trace only, without eval-due checks"
+    )
+    p_swaps.add_argument("--json", action="store_true", help="print the report as JSON")
+
     sub.add_parser("version", help="print the verdryx version")
 
     return parser
@@ -1372,6 +1564,7 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace, Config], None]] = {
     "drift": _cmd_drift,
     "cost-per-correct": _cmd_cost_per_correct,
     "slo": _cmd_slo,
+    "model-swaps": _cmd_model_swaps,
     "findings": _cmd_findings,
     "grade": _cmd_grade,
     "principal": _cmd_principal,

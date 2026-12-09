@@ -57,6 +57,12 @@ class GraderKind(StrEnum):
     TYPED = "typed"
 
 
+#: The grader kinds typryx can grade: a typed case always, and a judged case
+#: when the caller grades judged cases through typryx (``--judge-via-typed``).
+#: Only these may name a ``typed_template``.
+TYPRYX_GRADABLE: tuple[GraderKind, ...] = (GraderKind.TYPED, GraderKind.LLM_JUDGE)
+
+
 @dataclass
 class EvalCase:
     """One test case in an EvalSet.
@@ -89,6 +95,16 @@ class EvalCase:
             cases (see ToolTraceGrader in graders.py). An empty list is
             legal and means the model is expected to call no tools at all.
             Required for tool_trace cases; an error on any other grader.
+        typed_template: Which typryx template asks about this case, e.g.
+            ``eval.answer_quality`` or ``eval.outcome_met``. Only valid on a
+            case typryx can grade: a ``typed`` case, or an ``llm_judge`` case
+            when the caller grades judged cases through typryx
+            (``--judge-via-typed``). None means the grader's own default:
+            the client's template for a typed case (``--typed-template``,
+            itself defaulting to ``eval.outcome_met``), and
+            ``eval.answer_quality`` for a judged one. Never a template the
+            case did not name: a typo here is refused by typryx as
+            ``unknown_template``, a refusal that fails the run.
     """
 
     id: str
@@ -98,6 +114,7 @@ class EvalCase:
     grader: GraderKind = GraderKind.EXACT
     tools: list[dict[str, object]] | None = None
     expected_tools: list[str] | None = None
+    typed_template: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EvalCase:
@@ -136,6 +153,14 @@ class EvalCase:
             if expected_tools is not None:
                 raise ValueError("field 'expected_tools' is only valid with grader tool_trace")
 
+        typed_template = data.get("typed_template")
+        if typed_template is not None:
+            if grader not in TYPRYX_GRADABLE:
+                allowed = " or ".join(g.value for g in TYPRYX_GRADABLE)
+                raise ValueError(f"field 'typed_template' is only valid with grader {allowed}")
+            if not isinstance(typed_template, str) or not typed_template.strip():
+                raise ValueError("field 'typed_template' must be a non-empty template id")
+
         return cls(
             id=data["id"],
             prompt=data["prompt"],
@@ -144,6 +169,7 @@ class EvalCase:
             grader=grader,
             tools=tools,
             expected_tools=expected_tools,
+            typed_template=typed_template,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -156,6 +182,8 @@ class EvalCase:
             d["tools"] = self.tools
         if self.expected_tools is not None:
             d["expected_tools"] = self.expected_tools
+        if self.typed_template is not None:
+            d["typed_template"] = self.typed_template
         return d
 
 
@@ -248,9 +276,26 @@ class GradeResult:
     value: float
     tokens: int = 0
     cost_usd: float = 0.0
+    #: What typryx said about the verdict it gave; see `Score` for each field.
+    #: All None for a grader that asks no typryx.
+    served_backend: str | None = None
+    served_model: str | None = None
+    typed_template: str | None = None
+    typed_template_version: str | None = None
+    probabilities: dict[str, float] | None = None
 
     def to_score(self, case_id: str) -> Score:
-        return Score(case_id=case_id, value=self.value, tokens=self.tokens, cost_usd=self.cost_usd)
+        return Score(
+            case_id=case_id,
+            value=self.value,
+            tokens=self.tokens,
+            cost_usd=self.cost_usd,
+            served_backend=self.served_backend,
+            served_model=self.served_model,
+            typed_template=self.typed_template,
+            typed_template_version=self.typed_template_version,
+            probabilities=self.probabilities,
+        )
 
 
 @dataclass
@@ -279,6 +324,19 @@ class Score:
     #: stay None for every score a grader has just produced.
     graded_by: str | None = None
     model_value: float | None = None
+    #: Set only on a score typryx gave (graders.TypedGrader), from typryx's own
+    #: answer record: the backend and the model that served the verdict, the
+    #: template and its version that asked, and the probability over the
+    #: template's labels the value was computed from. They are what lets a
+    #: later run say the model behind its verdicts changed, and what lets a
+    #: reader see a 0.6 that was "0.6 sure of yes" apart from one that was
+    #: "level 2 of 3". Each is None when typryx did not report it, never a
+    #: guess: verdryx does not choose typryx's backend and does not name it.
+    served_backend: str | None = None
+    served_model: str | None = None
+    typed_template: str | None = None
+    typed_template_version: str | None = None
+    probabilities: dict[str, float] | None = None
 
 
 @dataclass

@@ -51,7 +51,12 @@ CREATE TABLE IF NOT EXISTS scores (
     case_id       TEXT NOT NULL,
     value         REAL NOT NULL,
     tokens        INTEGER NOT NULL DEFAULT 0,
-    cost_usd      REAL NOT NULL DEFAULT 0.0
+    cost_usd      REAL NOT NULL DEFAULT 0.0,
+    served_backend         TEXT,
+    served_model           TEXT,
+    typed_template         TEXT,
+    typed_template_version TEXT,
+    probabilities          TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_scores_run_id ON scores(run_id);
@@ -216,7 +221,19 @@ SCHEMA_VERSION = 1
 #: one: SQLite fills existing rows with NULL, and NULL is the honest answer for
 #: a run whose subject nobody recorded. A `DEFAULT` here would invent an
 #: attribution for every historical run in one statement.
-_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (("agent_id", "TEXT"), ("agent_version", "TEXT"))
+_ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("eval_runs", "agent_id", "TEXT"),
+    ("eval_runs", "agent_version", "TEXT"),
+    # What typryx said served a typed score (models.Score). NULL on every row
+    # written before, and on every score no typryx gave: a deterministic
+    # grader served nothing, and a fabricated model here would read as a
+    # model that served it. `probabilities` is the label distribution as JSON.
+    ("scores", "served_backend", "TEXT"),
+    ("scores", "served_model", "TEXT"),
+    ("scores", "typed_template", "TEXT"),
+    ("scores", "typed_template_version", "TEXT"),
+    ("scores", "probabilities", "TEXT"),
+)
 
 
 def _add_missing_columns(conn: sqlite3.Connection) -> None:
@@ -234,16 +251,18 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     are different facts and `sqlite3.OperationalError` reports them the same
     way.
     """
-    present = {row[1] for row in conn.execute("PRAGMA table_info(eval_runs)")}
-    if not present:
-        # No such table yet, so `_DDL` is about to create it complete. Nothing
-        # to widen, and an ALTER here would fail rather than measure nothing.
-        return
-    for name, sql_type in _ADDED_COLUMNS:
-        if name not in present:
-            # Not parameterisable: DDL does not take bound values. Both halves
-            # are this module's own constants, never caller input.
-            conn.execute(f"ALTER TABLE eval_runs ADD COLUMN {name} {sql_type}")
+    for table in dict.fromkeys(t for t, _, _ in _ADDED_COLUMNS):
+        # Not parameterisable: PRAGMA and DDL take no bound values. Every name
+        # here is this module's own constant, never caller input.
+        present = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not present:
+            # No such table yet, so `_DDL` is about to create it complete.
+            # Nothing to widen, and an ALTER here would fail rather than
+            # measure nothing.
+            continue
+        for name, sql_type in ((n, t) for tbl, n, t in _ADDED_COLUMNS if tbl == table):
+            if name not in present:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
 
 
 def migrate(conn: sqlite3.Connection) -> None:
@@ -383,8 +402,26 @@ class Store:
         )
         self._conn.execute("DELETE FROM scores WHERE run_id = ?", (run.id,))
         self._conn.executemany(
-            "INSERT INTO scores (run_id, case_id, value, tokens, cost_usd) VALUES (?, ?, ?, ?, ?)",
-            [(run.id, s.case_id, s.value, s.tokens, s.cost_usd) for s in run.scores],
+            "INSERT INTO scores (run_id, case_id, value, tokens, cost_usd, served_backend, "
+            "served_model, typed_template, typed_template_version, probabilities) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    run.id,
+                    s.case_id,
+                    s.value,
+                    s.tokens,
+                    s.cost_usd,
+                    s.served_backend,
+                    s.served_model,
+                    s.typed_template,
+                    s.typed_template_version,
+                    json.dumps(s.probabilities, sort_keys=True)
+                    if s.probabilities is not None
+                    else None,
+                )
+                for s in run.scores
+            ],
         )
         self._conn.execute("DELETE FROM unanswered WHERE run_id = ?", (run.id,))
         self._conn.executemany(
@@ -425,7 +462,9 @@ class Store:
 
     def _hydrate_run(self, row: Any) -> EvalRun:
         score_rows: list[Any] = self._conn.execute(
-            "SELECT case_id, value, tokens, cost_usd FROM scores WHERE run_id = ? ORDER BY id",
+            "SELECT case_id, value, tokens, cost_usd, served_backend, served_model, "
+            "typed_template, typed_template_version, probabilities "
+            "FROM scores WHERE run_id = ? ORDER BY id",
             (row["id"],),
         ).fetchall()
         # A person's newest grade of a case replaces the model's value in the
@@ -446,6 +485,11 @@ class Store:
                 cost_usd=r["cost_usd"],
                 graded_by=human[r["case_id"]][1] if r["case_id"] in human else None,
                 model_value=r["value"] if r["case_id"] in human else None,
+                served_backend=r["served_backend"],
+                served_model=r["served_model"],
+                typed_template=r["typed_template"],
+                typed_template_version=r["typed_template_version"],
+                probabilities=json.loads(r["probabilities"]) if r["probabilities"] else None,
             )
             for r in score_rows
         ]

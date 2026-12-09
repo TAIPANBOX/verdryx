@@ -231,7 +231,7 @@ run_case "no-paid-by-default: --model acquires a default" fail \
 # check necessary, applied to a second external, possibly-paid service.
 run_case "no-paid-by-default: build_graders registers TYPED unconditionally" fail \
 	'./scripts/no-paid-by-default.sh' \
-	"$(py 'edit("verdryx/graders.py", "    if typed_client is not None:\n        graders[GraderKind.TYPED] = TypedGrader(typed_client)\n    return graders", "    graders[GraderKind.TYPED] = TypedGrader(typed_client)\n    return graders")')" \
+	"$(py 'edit("verdryx/graders.py", "    if typed_client is not None:\n        graders[GraderKind.TYPED] = TypedGrader(typed_client)\n", "    graders[GraderKind.TYPED] = TypedGrader(typed_client)\n    if typed_client is not None:\n")')" \
 	"registered a TYPED grader"
 
 # A second TypryxClient construction site, anywhere in verdryx/, not behind
@@ -484,7 +484,9 @@ run_case "canonical-json-is-delegated: canonicalize taken away entirely" fail \
 
 # Invariant 4, the half text can hold: no Parquet or Arrow write in verdryx/.
 # A comment naming a writer is not a write, and the reader taken away leaves
-# nothing to hold to reading.
+# nothing to hold to reading. Every read_table call goes, not the first only:
+# costper.py has two readers since model-swaps, and taking one away left the
+# other holding the gate green.
 
 run_case "traces-are-read-not-written: verdryx writes a Parquet file" fail \
 	'./scripts/traces-are-read-not-written.sh' \
@@ -497,7 +499,7 @@ run_case "traces-are-read-not-written: a comment names a writer" pass \
 
 run_case "traces-are-read-not-written: the reader taken away entirely" fail \
 	'./scripts/traces-are-read-not-written.sh' \
-	"$(py 'edit("verdryx/costper.py", "table = pq.read_table(file_path)", "table = pq.read_pandas(file_path)")')" \
+	"$(py 'p = "verdryx/costper.py"; s = open(p).read(); assert "pq.read_table(" in s, "pattern not found in " + p; open(p, "w").write(s.replace("pq.read_table(", "pq.read_pandas("))')" \
 	"measured nothing"
 
 # The LLM judge's score is read from one declared line (features/

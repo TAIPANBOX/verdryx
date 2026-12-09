@@ -27,6 +27,13 @@ Feature: The LLM judge's score is read from one declared line, or not at all
     Then it is refused because no line is a score line
     And it is not read as 1.0
 
+  # @test:test_a_reply_with_a_step_count_and_a_score_in_prose_has_no_score
+  Scenario: A step count and a score in prose give no score at all
+    Given a judge reply "Of 10 steps, 7 were correct, score 3", in English or in Ukrainian
+    When the score is read
+    Then it is refused because no line is a score line
+    And neither 10, 7 nor 3 becomes the case's score
+
   # @test:test_an_out_of_range_score_is_refused_not_clamped
   Scenario: A number outside zero to one is refused, not clamped
     Given a judge reply "SCORE: 7"

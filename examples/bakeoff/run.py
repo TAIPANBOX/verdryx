@@ -182,8 +182,10 @@ class RecordingTypryxClient(TypryxClient):
         super().__init__(*args, **kwargs)
         self.responses: list[dict[str, Any]] = []
 
-    def ask(self, state: dict[str, Any], run_id: str | None) -> dict[str, Any]:
-        response = super().ask(state, run_id)
+    def ask(
+        self, state: dict[str, Any], run_id: str | None, template: str | None = None
+    ) -> dict[str, Any]:
+        response = super().ask(state, run_id, template)
         self.responses.append(response)
         return response
 

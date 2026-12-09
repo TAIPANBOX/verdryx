@@ -781,10 +781,13 @@ class TypryxClient:
                 ) from None
             raise TypryxError(f"could not reach typryx at {self._url}: {exc}") from None
 
-    def ask(self, state: dict[str, Any], run_id: str | None) -> dict[str, Any]:
-        """POST /v1/ask against `self.template`. Returns the parsed JSON
-        response verbatim; TypedGrader is what interprets it."""
-        payload: dict[str, Any] = {"template": self.template, "state": state}
+    def ask(
+        self, state: dict[str, Any], run_id: str | None, template: str | None = None
+    ) -> dict[str, Any]:
+        """POST /v1/ask against `template`, or `self.template` when none is
+        given. Returns the parsed JSON response verbatim; TypedGrader is what
+        interprets it."""
+        payload: dict[str, Any] = {"template": template or self.template, "state": state}
         if run_id is not None:
             payload["run_id"] = run_id
         return self._post("/v1/ask", payload)
@@ -872,8 +875,14 @@ class TypedGrader:
     in a log nobody reads is the same gap wearing a green checkmark.
     """
 
-    def __init__(self, client: TypryxClient) -> None:
+    def __init__(self, client: TypryxClient, *, default_template: str | None = None) -> None:
         self.client = client
+        #: The template asked for a case that names none of its own
+        #: (`EvalCase.typed_template`). None means the client's own template
+        #: (`--typed-template`, default `eval.outcome_met`); build_graders
+        #: sets `eval.answer_quality` here for judged cases graded through
+        #: typryx (`judge_via_typed`).
+        self.default_template = default_template
         #: Set once per eval run by verdryx.cli.run_eval, right after it
         #: generates the run's own id and before any case is graded, so
         #: every /v1/ask this grader makes during the run carries that same
@@ -884,9 +893,15 @@ class TypedGrader:
         #: for a TypedGrader used directly, e.g. in a test.
         self.run_id: str | None = None
 
+    def template_for(self, case: EvalCase) -> str:
+        """The template this grader asks about `case`: the case's own, else
+        this grader's default, else the client's."""
+        return case.typed_template or self.default_template or self.client.template
+
     def grade(self, case: EvalCase, output: str) -> GradeResult:
         state = {"task": case.prompt, "final_answer": output}
-        response = self.client.ask(state, self.run_id)
+        template = self.template_for(case)
+        response = self.client.ask(state, self.run_id, template)
 
         if response.get("unanswered"):
             raise TypedUnanswered(
@@ -900,27 +915,68 @@ class TypedGrader:
         if answer_type == "noul":
             value = float(probabilities["true"])
         elif answer_type == "score":
-            levels = sorted(((int(k), p) for k, p in probabilities.items()), key=lambda kv: kv[0])
-            n = len(levels)
-            value = 0.0 if n < 2 else sum(i * p for i, p in levels) / (n - 1)
+            value = _score_value(probabilities, case.id, response.get("answer_id", ""))
         elif answer_type == "choice":
             raise ValueError(
-                f"TypedGrader cannot score a choice template ({self.client.template!r}, "
+                f"TypedGrader cannot score a choice template ({template!r}, "
                 f"case_id={case.id!r}): a choice has no order, so it has no score"
             )
         else:
             raise ValueError(
                 f"TypedGrader: typryx returned an unrecognized answer type {answer_type!r} "
-                f"for template {self.client.template!r} (case_id={case.id!r})"
+                f"for template {template!r} (case_id={case.id!r})"
             )
 
-        if case.expected is not None:
-            truth = _typed_truth(
-                answer_type, case.expected, case_id=case.id, template=self.client.template
-            )
+        # Only a typed case's `expected` is a label for typryx. A judged case
+        # graded through typryx carries a reference answer for the LLM judge
+        # there, which is no yes, no or level, and is never sent as a truth.
+        if case.expected is not None and case.grader == GraderKind.TYPED:
+            truth = _typed_truth(answer_type, case.expected, case_id=case.id, template=template)
             self.client.post_outcome(response["answer_id"], truth, "verdryx:evalset")
 
-        return GradeResult(value=value, tokens=0, cost_usd=float(cost_usd))
+        return GradeResult(
+            value=value,
+            tokens=0,
+            cost_usd=float(cost_usd),
+            served_backend=_reported(response, "backend"),
+            served_model=_reported(response, "model"),
+            # The template verdryx asked: its own record, not a report from
+            # typryx, so it is always known. The version is typryx's.
+            typed_template=template,
+            typed_template_version=_reported(response, "template_version"),
+            probabilities={str(k): float(p) for k, p in probabilities.items()},
+        )
+
+
+def _score_value(probabilities: dict[str, Any], case_id: str, answer_id: str) -> float:
+    """A score answer's probability-weighted level, normalised to [0, 1].
+
+    The levels must be exactly "0".."n-1" with n >= 2: the normalisation
+    divides by n - 1, so a missing level would silently shrink the scale (a
+    reply of {"1": 1.0, "3": 0.0} would read as a perfect 1.0). Anything else,
+    or a value outside [0, 1] from probabilities that do not sum to one, is an
+    unanswered case with its reason, never a number (invariant 8)."""
+    try:
+        levels = sorted((int(k), float(p)) for k, p in probabilities.items())
+    except (TypeError, ValueError):
+        raise TypedUnanswered(case_id, answer_id, "typed_levels_not_contiguous") from None
+    if len(levels) < 2 or [i for i, _ in levels] != list(range(len(levels))):
+        raise TypedUnanswered(case_id, answer_id, "typed_levels_not_contiguous")
+    value = sum(i * p for i, p in levels) / (len(levels) - 1)
+    if not (math.isfinite(value) and 0.0 <= value <= 1.0):
+        raise TypedUnanswered(case_id, answer_id, "typed_value_out_of_range")
+    return value
+
+
+def _reported(response: dict[str, Any], field: str) -> str | None:
+    """A string typryx reported about its answer, or None when it did not.
+
+    typryx omits `backend` and `model` when it has nothing to say
+    (`omitempty` on its Result); an empty or non-string value is the same
+    absence. Never replaced with a guess such as the backend's name for the
+    model, or "unknown", which a later comparison would read as a model."""
+    value = response.get(field)
+    return value if isinstance(value, str) and value else None
 
 
 def build_graders(
@@ -928,6 +984,7 @@ def build_graders(
     outcome_map: dict[str, float] | None = None,
     judge_adapter: LLMAdapter | None = None,
     typed_client: TypryxClient | None = None,
+    judge_via_typed: bool = False,
 ) -> dict[GraderKind, Grader | ToolTraceGrader]:
     """Construct the default grader for each GraderKind.
 
@@ -945,7 +1002,21 @@ def build_graders(
     only thing that constructs one: CLAUDE.md invariant 5, held by
     checks 4 and 5 of scripts/no-paid-by-default.sh). Nothing else about the
     defaults changes.
+
+    judge_via_typed grades GraderKind.LLM_JUDGE cases through typryx instead
+    of the LLM judge: a TypedGrader on the same typed_client, asking
+    JUDGE_TYPED_TEMPLATE (`eval.answer_quality`) unless the case names its
+    own `typed_template`. The rubric does not leave verdryx: typryx's eval
+    templates take the task and the answer only. Without it a judged case
+    goes to the LLM judge and its one declared score line, as before. It is
+    refused without a typed_client, rather than quietly falling back to the
+    judge the caller asked not to use.
     """
+    if judge_via_typed and typed_client is None:
+        raise ValueError(
+            "judge_via_typed needs a typryx to ask (typed_client): judged cases would "
+            "otherwise go to the LLM judge the caller asked not to use"
+        )
     graders: dict[GraderKind, Grader | ToolTraceGrader] = {
         GraderKind.EXACT: ExactGrader(),
         GraderKind.REGEX: RegexGrader(),
@@ -956,4 +1027,15 @@ def build_graders(
         graders[GraderKind.LLM_JUDGE] = LLMJudgeGrader(judge_adapter)
     if typed_client is not None:
         graders[GraderKind.TYPED] = TypedGrader(typed_client)
+        if judge_via_typed:
+            graders[GraderKind.LLM_JUDGE] = TypedGrader(
+                typed_client, default_template=JUDGE_TYPED_TEMPLATE
+            )
     return graders
+
+
+#: The template a judged case asks when judged cases are graded through
+#: typryx (`build_graders(judge_via_typed=True)`, `verdryx eval
+#: --judge-via-typed`): typryx's "how complete is the answer, 0 to 3", whose
+#: level distribution TypedGrader turns into a value in [0, 1].
+JUDGE_TYPED_TEMPLATE = "eval.answer_quality"
