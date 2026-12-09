@@ -62,3 +62,9 @@ Feature: verdryx notices when the model serving an agent changed after its last 
     When the operator runs verdryx model-swaps
     Then the report names the change and the eval that is due
     And it prints the verdryx eval command for the new model instead of running it
+
+  # @test:test_a_hostile_model_name_cannot_inject_into_the_printed_command_or_the_terminal
+  Scenario: A model name from the trace cannot reach the operator's shell or terminal
+    Given an agent whose requests named a model carrying a command separator and a terminal escape
+    When the report prints the command to rerun its eval
+    Then the name is quoted as one word and its escape is written out, not sent to the terminal

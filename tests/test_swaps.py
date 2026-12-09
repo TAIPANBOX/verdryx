@@ -326,3 +326,25 @@ def test_model_swaps_over_an_empty_directory_says_it_read_nothing(
     with pytest.raises(SystemExit):
         main(["model-swaps", "--traces", str(tmp_path), "--no-store"])
     assert "no Parquet trace" in capsys.readouterr().err
+
+
+def test_a_hostile_model_name_cannot_inject_into_the_printed_command_or_the_terminal(
+    tmp_path, pyarrow_and_parquet, capsys
+) -> None:
+    # The model is whatever the agent put in its request body, and the report
+    # prints a command meant to be copied into a shell. A name carrying a
+    # command separator or a terminal escape must come out inert.
+    pa, pq = pyarrow_and_parquet
+    hostile = "nova; touch /tmp/pwned \x1b[2J"
+    rows = [
+        {"ts_millis": T0 + h * HOUR, "model": "m-old" if h < 3 else hostile, "agent_id": "a1"}
+        for h in range(6)
+    ]
+    _write_trace(pa, pq, tmp_path / "t.parquet", rows)
+    db = tmp_path / "s.db"
+    with Store.open(db) as store:
+        store.save_run(_run("r-old", "m-old", 1, agent="a1"))
+    main(["model-swaps", "--traces", str(tmp_path / "t.parquet"), "--db", str(db)])
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "--model 'nova; touch /tmp/pwned \\x1b[2J' --agent-id a1" in out

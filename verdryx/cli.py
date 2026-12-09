@@ -48,6 +48,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import sys
 import time
 import uuid
@@ -504,7 +505,7 @@ def _print_served_by(run: EvalRun) -> None:
         if s.served_model is None:
             unreported += 1
             continue
-        label = f"{s.served_backend or 'backend not reported'}/{s.served_model}"
+        label = _inert(f"{s.served_backend or 'backend not reported'}/{s.served_model}")
         served[label] = served.get(label, 0) + 1
     for label, count in served.items():
         print(f"  typed verdicts served by {label}: {count} of {len(typed)}")
@@ -712,6 +713,18 @@ def _cmd_cost_per_correct(args: argparse.Namespace, _config: Config) -> None:
     )
 
 
+def _inert(text: str) -> str:
+    """A trace-derived string made safe to print: every character that is not
+    printable (a terminal escape, a newline, a NUL) is written as its x or u
+    escape. A model name is whatever an agent put in its request body, and an
+    agent id comes from outside too; neither gets to move the cursor, clear
+    the screen or start a new line in an operator's terminal."""
+    return "".join(
+        c if c.isprintable() else (f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}")
+        for c in text
+    )
+
+
 def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
     """Which model served each agent, and whether its graded set is due again.
 
@@ -758,7 +771,7 @@ def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
         print("  no served call carried a subject: nothing to compare\n")
     for subject in report.subjects:
         state = "model changed" if subject.swapped else "one model throughout"
-        print(f"  {subject.subject}  ({state})")
+        print(f"  {_inert(subject.subject)}  ({state})")
         new = {m.model for m in subject.new_models}
         gone = {m.model for m in subject.gone_models}
         for m in subject.models:
@@ -769,7 +782,7 @@ def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
                 marks.append(f"stopped after {iso_ms(m.last_seen_ms)}")
             mark = f"  [{'; '.join(marks)}]" if marks else ""
             print(
-                f"    {m.model:<32} {m.calls:>6} calls  "
+                f"    {_inert(m.model):<32} {m.calls:>6} calls  "
                 f"{iso_ms(m.first_seen_ms)} .. {iso_ms(m.last_seen_ms)}{mark}"
             )
         print()
@@ -778,16 +791,21 @@ def _cmd_model_swaps(args: argparse.Namespace, config: Config) -> None:
     for check in checks or []:
         if check.due:
             print(
-                f"  eval due: {check.last_run_id} evaluated {check.last_run_model} "
-                f"for {check.subject}"
+                f"  eval due: {check.last_run_id} evaluated {_inert(check.last_run_model or '')} "
+                f"for {_inert(check.subject)}"
             )
             for reason in check.reasons:
-                print(f"    - {reason}")
+                print(f"    - {_inert(reason)}")
+            # Printed to be copied into a shell, so every value from the trace
+            # is quoted as one word as well as made inert.
             for model in check.new_models or [check.last_run_model or ""]:
-                print(f"    run: verdryx eval <evalset> --model {model} --agent-id {check.subject}")
+                print(
+                    f"    run: verdryx eval <evalset> --model {shlex.quote(_inert(model))} "
+                    f"--agent-id {shlex.quote(_inert(check.subject))}"
+                )
             print(f"    then: verdryx drift --baseline <baseline of {check.last_run_id}>")
         else:
-            print(f"  {check.subject}: {check.reasons[0]}")
+            print(f"  {_inert(check.subject)}: {_inert(check.reasons[0])}")
     if checks:
         print()
 
