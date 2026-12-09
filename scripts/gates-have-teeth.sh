@@ -263,7 +263,7 @@ run_case "lock-satisfies-pyproject: a pin older than its own floor" fail \
 
 run_case "lock-satisfies-pyproject: a dependency the lock never pins" fail \
 	'./scripts/lock-satisfies-pyproject.sh' \
-	"$(py 'edit("requirements-dev.lock", "pytest==9.1.1\n", "")')" \
+	"$(py 'edit("requirements-dev.lock", "pytest==9.2.0\n", "")')" \
 	"does not pin it"
 
 # A dependency with no `>=` floor at all used to be invisible to `wanted`,
@@ -282,7 +282,7 @@ run_case "lock-satisfies-pyproject: a bare (no-floor) dependency missing from th
 # up to. `packaging.version.Version` gets the ordering right.
 run_case "lock-satisfies-pyproject: a pre-release pin reads as satisfying its floor" fail \
 	'./scripts/lock-satisfies-pyproject.sh' \
-	"$(py 'edit("requirements-dev.lock", "pytest==9.1.1", "pytest==8.0rc1")')" \
+	"$(py 'edit("requirements-dev.lock", "pytest==9.2.0", "pytest==8.0rc1")')" \
 	"older than pyproject.toml's floor"
 
 echo
