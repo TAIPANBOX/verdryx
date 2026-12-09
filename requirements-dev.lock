@@ -32,20 +32,20 @@
 # then restore this header comment and re-filter to the dev/test set
 # (`pip freeze` does neither).
 attrs==26.1.0
-coverage==7.16.1
-iniconfig==2.3.0
+coverage==7.18.0
+iniconfig==2.3.1
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
-packaging==26.3
-pluggy==1.6.0
-pyarrow==25.0.1
+packaging==26.4
+pluggy==1.7.0
+pyarrow==26.0.1
 Pygments==2.21.0
-pytest==9.1.1
+pytest==9.2.0
 pytest-cov==7.1.0
 referencing==0.37.0
 rfc8785==0.1.4
-rpds-py==2026.6.3
-ruff==0.16.7
+rpds-py==2026.9.1
+ruff==0.17.6
 # referencing's own conditional dependency, `typing-extensions>=4.4.0;
 # python_version<"3.13"`: needed on CI's 3.11, invisible to a `pip freeze`
 # taken on this lock's 3.14 interpreter, pinned here by hand instead.
