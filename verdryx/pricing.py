@@ -163,13 +163,14 @@ class PriceBook:
 
         Ported number-for-number from tokenfuse's published price book,
         `contracts/tokenfuse-constants.json` (`price_book.models` and
-        `price_book.long_context`), at tokenfuse commit f75c912 (main,
-        2026-10-14), which is generated from `crates/gateway/src/pricebook.rs`
+        `price_book.long_context`), as tokenfuse main carries it
+        after TAIPANBOX/tokenfuse#562 (2026-12-09), which is generated from `crates/gateway/src/pricebook.rs`
         `default_price_book()`. Every rate as tokenfuse read it from the
         vendor's own page on 2026-10-13 (Anthropic, OpenAI, Google's Vertex
         AI, DeepSeek, Moonshot, Z.ai), the GPT-4.1 family as read on
         2026-10-14, Gemini 2.5 Flash and Flash-Lite and the Gemini 3.x Flash
-        rows as read on 2026-10-08. Verify against
+        rows as read on 2026-10-08, and the Gemini API's bare ids, Gemini 4 and
+        gpt-5.6-sol as read on 2026-12-09. Verify against
         https://platform.claude.com/docs/en/about-claude/pricing,
         https://cloud.google.com/vertex-ai/generative-ai/pricing,
         https://developers.openai.com/api/docs/pricing,
@@ -417,8 +418,8 @@ class PriceBook:
             .with_long_context("gpt-6-sol", 272_000, ModelPrice(4.00, 15.00, 0.40, 5.00))
             .with_price("gpt-6-luna", ModelPrice(0.10, 0.50, 0.01, 0.125))
             .with_long_context("gpt-6-luna", 272_000, ModelPrice(0.20, 0.75, 0.02, 0.25))
-            .with_price("gpt-5.6-sol", ModelPrice(4.00, 20.00, 0.40, 5.00))
-            .with_long_context("gpt-5.6-sol", 272_000, ModelPrice(8.00, 30.00, 0.80, 10.00))
+            .with_price("gpt-5.6-sol", ModelPrice(5.00, 30.00, 0.50, 6.25))
+            .with_long_context("gpt-5.6-sol", 272_000, ModelPrice(10.00, 45.00, 1.00, 12.50))
             .with_price("gpt-5.6-terra", ModelPrice(2.00, 12.00, 0.20, 2.50))
             .with_long_context("gpt-5.6-terra", 272_000, ModelPrice(4.00, 18.00, 0.40, 5.00))
             .with_price("gpt-5.6-luna", ModelPrice(0.20, 1.20, 0.02, 0.25))
@@ -456,8 +457,8 @@ class PriceBook:
             .with_long_context("openai/gpt-5.5", 272_000, ModelPrice(10.00, 45.00, 1.00, 10.00))
             .with_price("openai/gpt-5.6-luna", ModelPrice(0.20, 1.20, 0.02, 0.25))
             .with_long_context("openai/gpt-5.6-luna", 272_000, ModelPrice(0.40, 1.80, 0.04, 0.50))
-            .with_price("openai/gpt-5.6-sol", ModelPrice(4.00, 20.00, 0.40, 5.00))
-            .with_long_context("openai/gpt-5.6-sol", 272_000, ModelPrice(8.00, 30.00, 0.80, 10.00))
+            .with_price("openai/gpt-5.6-sol", ModelPrice(5.00, 30.00, 0.50, 6.25))
+            .with_long_context("openai/gpt-5.6-sol", 272_000, ModelPrice(10.00, 45.00, 1.00, 12.50))
             .with_price("openai/gpt-5.6-terra", ModelPrice(2.00, 12.00, 0.20, 2.50))
             .with_long_context("openai/gpt-5.6-terra", 272_000, ModelPrice(4.00, 18.00, 0.40, 5.00))
             .with_price("openai/gpt-6-astra", ModelPrice(10.00, 50.00, 1.00, 12.50))
@@ -519,8 +520,34 @@ class PriceBook:
             .with_price("eu.anthropic.claude-opus-5-5", ModelPrice(4.40, 22.00, 0.22, 5.50))
             .with_price("eu.anthropic.claude-sonnet-5", ModelPrice(2.20, 11.00, 0.22, 2.75))
             .with_price("eu.anthropic.claude-sonnet-5-5", ModelPrice(2.20, 11.00, 0.11, 2.75))
-            .with_price("gemini-4-argon", ModelPrice(2.00, 10.00, 0.10, 2.00))
-            .with_price("gemini-4-carbon", ModelPrice(2.00, 10.00, 0.10, 2.00))
+            # The Gemini API's bare ids, read by tokenfuse from
+            # https://aistudio.google.com/docs/pricing on 2026-12-09. An id the
+            # Gemini API reroutes (2.5 Pro and 3.7 Flash to 3.8 Flash, 2.5 Flash
+            # to 3.5 Flash-Lite, 3.5 Flash to 3.6 Flash) is priced at its
+            # replacement's rate, which is what the page says it is billed at.
+            .with_price("gemini-2.5-flash", ModelPrice(0.30, 2.50, 0.03, 0.30))
+            .with_price("gemini-2.5-flash-lite", ModelPrice(0.10, 0.40, 0.01, 0.10))
+            .with_price("gemini-2.5-pro", ModelPrice(0.75, 3.75, 0.075, 0.75))
+            .with_price("gemini-3.1-flash-lite", ModelPrice(0.25, 1.50, 0.025, 0.25))
+            .with_price("gemini-3.1-pro-preview", ModelPrice(2.00, 12.00, 0.20, 2.00))
+            .with_long_context(
+                "gemini-3.1-pro-preview", 200_000, ModelPrice(4.00, 18.00, 0.40, 4.00)
+            )
+            .with_price("gemini-3.5-flash", ModelPrice(0.75, 3.75, 0.075, 0.75))
+            .with_price("gemini-3.5-flash-lite", ModelPrice(0.30, 2.50, 0.03, 0.30))
+            .with_price("gemini-3.6-flash", ModelPrice(0.75, 3.75, 0.075, 0.75))
+            .with_price("gemini-3.7-flash", ModelPrice(0.75, 3.75, 0.075, 0.75))
+            .with_price("gemini-3.8-flash", ModelPrice(0.75, 3.75, 0.075, 0.75))
+            # Gemini 4 on Vertex AI at the non-global rate (the id does not
+            # name the endpoint), read by tokenfuse from
+            # https://cloud.google.com/vertex-ai/generative-ai/pricing on
+            # 2026-12-09.
+            .with_price("google/gemini-4-argon", ModelPrice(4.40, 22.00, 0.22, 4.40))
+            .with_price("google/gemini-4-carbon", ModelPrice(4.40, 22.00, 0.22, 4.40))
+            .with_price("google/gemini-4-hydrogen", ModelPrice(1.65, 8.25, 0.0825, 1.65))
+            .with_price("google/gemini-4-neon", ModelPrice(3.30, 16.50, 0.165, 3.30))
+            .with_price("gemini-4-argon", ModelPrice(4.00, 20.00, 0.20, 4.00))
+            .with_price("gemini-4-carbon", ModelPrice(4.00, 20.00, 0.20, 4.00))
             .with_price("gemini-4-hydrogen", ModelPrice(1.50, 7.50, 0.075, 1.50))
             .with_price("gemini-4-neon", ModelPrice(3.00, 15.00, 0.15, 3.00))
             .with_price("global.anthropic.claude-fable-5", ModelPrice(10.00, 50.00, 1.00, 12.50))
