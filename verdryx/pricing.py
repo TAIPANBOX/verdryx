@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 
 _DAY_MS = 86_400_000
 _HOUR_MS = 3_600_000
@@ -192,7 +193,7 @@ class PriceBook:
         ordered = tuple(sorted(steps, key=lambda s: s.starts))
         if not ordered:
             raise ValueError(f"no steps for {model!r}: an unannounced schedule is no schedule")
-        if any(a.starts == b.starts for a, b in zip(ordered, ordered[1:], strict=False)):
+        if any(a.starts == b.starts for a, b in pairwise(ordered)):
             raise ValueError(f"two steps on one day for {model!r}")
         if model in self._long and any(step.long is None for step in ordered):
             raise ValueError(f"a step with no long-prompt tier on {model!r}, which has one")
