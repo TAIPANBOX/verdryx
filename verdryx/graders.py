@@ -46,8 +46,10 @@ import logging
 import math
 import re
 import secrets
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from typing import Any, Protocol, runtime_checkable
 
 from verdryx.models import DEFAULT_OUTCOME_SCORES, Completion, EvalCase, GradeResult, GraderKind
@@ -495,6 +497,11 @@ class ToolTraceGrader:
         return GradeResult(value=_lcs_length(actual, expected) / longest)
 
 
+def _now_ms() -> int:
+    """The wall clock in milliseconds since the epoch."""
+    return time.time_ns() // 1_000_000
+
+
 class AnthropicAdapter:
     """LLMAdapter backed by the Anthropic Messages API.
 
@@ -522,6 +529,11 @@ class AnthropicAdapter:
             reject a request that sets a non-default temperature with a
             400, so pinning a value (e.g. 0.0 for lower-variance judging)
             is only safe on models that still accept it.
+        clock: Milliseconds since the epoch at the moment a call returns,
+            the instant `PriceBook.price_at` prices it at (a dated price
+            step or a reroute takes effect on its date, as tokenfuse charges
+            it). Defaults to the wall clock; inject one to test pricing on a
+            given date.
     """
 
     def __init__(
@@ -531,6 +543,7 @@ class AnthropicAdapter:
         api_key: str | None = None,
         price_book: PriceBook | None = None,
         temperature: float | None = None,
+        clock: Callable[[], int] | None = None,
     ) -> None:
         self.model_name = model
         self._base_url = base_url
@@ -538,6 +551,12 @@ class AnthropicAdapter:
         self._client: Any = None
         self._price_book = price_book if price_book is not None else PriceBook.default()
         self._temperature = temperature
+        self._clock = clock if clock is not None else _now_ms
+
+    def _cost_usd(self, input_tokens: int, output_tokens: int) -> float:
+        return self._price_book.price_at(
+            self.model_name, input_tokens, output_tokens, at_ms=self._clock()
+        )
 
     def _get_client(self) -> Any:
         try:
@@ -568,7 +587,7 @@ class AnthropicAdapter:
         )
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
-        cost_usd = self._price_book.price(self.model_name, input_tokens, output_tokens)
+        cost_usd = self._cost_usd(input_tokens, output_tokens)
         return _anthropic_text(response), input_tokens + output_tokens, cost_usd
 
     def judge(self, prompt: str, output: str, rubric: str) -> tuple[float, int, float]:
@@ -582,7 +601,7 @@ class AnthropicAdapter:
         )
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
-        cost_usd = self._price_book.price(self.model_name, input_tokens, output_tokens)
+        cost_usd = self._cost_usd(input_tokens, output_tokens)
         value = _parse_judge_score(_anthropic_text(response))
         return value, input_tokens + output_tokens, cost_usd
 
@@ -597,7 +616,7 @@ class AnthropicAdapter:
         )
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
-        cost_usd = self._price_book.price(self.model_name, input_tokens, output_tokens)
+        cost_usd = self._cost_usd(input_tokens, output_tokens)
         text, tool_names = _anthropic_completion_parts(response)
         return Completion(
             text=text, tool_names=tool_names, tokens=input_tokens + output_tokens, cost_usd=cost_usd

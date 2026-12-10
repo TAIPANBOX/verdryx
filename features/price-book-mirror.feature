@@ -54,3 +54,25 @@ Feature: The price book verdryx prices a judge with is tokenfuse's, tiers includ
     When verdryx prices a call to either on 2027-01-02
     Then it costs what 3.8 Flash costs that day
     And inside a reroute's window the call pays the dearer of the two rows
+
+  # @test:test_price_at_charges_what_tokenfuse_charges
+  # @test:test_a_chain_past_tokenfuses_depth_is_priced_at_the_dearest_row
+  Scenario: verdryx charges what tokenfuse charges on the same inputs
+    Given the calls tokenfuse's own tests price, Vertex AI's 3.8 and 3.7 Flash at 0.825 until 10:00 UTC on 2026-12-31 and 1.65 after
+    When verdryx prices each at the same instant
+    Then it charges what tokenfuse charges
+    And a reroute chain past tokenfuse's four hops is priced at the dearest row visited, as tokenfuse prices it
+
+  # @test:test_an_operators_row_is_the_price_on_every_date
+  # @test:test_a_schedule_tokenfuse_refuses_is_refused
+  Scenario: A row set again is the price on every date
+    Given the default book with gemini-3.8-flash set again at 5.00
+    When verdryx prices a call to it in 2027
+    Then it costs 5.00, the dated step and any reroute or long-prompt tier dropped as tokenfuse drops them
+    And a schedule tokenfuse refuses, no steps, two on one day or a step without the row's tier, is refused
+
+  # @test:test_anthropic_adapter_prices_a_call_at_its_own_date
+  Scenario: A judge call is priced at the date it was made
+    Given a model whose row steps from 1.00 to 2.00 on 2027-01-01
+    When the Anthropic adapter makes a call on 2026-12-30 and another on 2027-01-02
+    Then the first costs 1.00 and the second 2.00

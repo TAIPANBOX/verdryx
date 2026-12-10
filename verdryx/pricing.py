@@ -26,7 +26,9 @@ from datetime import date
 
 _DAY_MS = 86_400_000
 _HOUR_MS = 3_600_000
-_MAX_SERVED_BY_DEPTH = 8
+#: tokenfuse's ``MAX_SERVED_BY_DEPTH``: a reroute chain is followed through
+#: this many hops, and a longer one is priced at the dearest row visited.
+_MAX_SERVED_BY_DEPTH = 4
 
 
 def _phase(on: date | None, at_ms: int) -> str:
@@ -145,7 +147,15 @@ class PriceBook:
         self._served_by: dict[str, tuple[date | None, str]] = {}
 
     def with_price(self, model: str, price: ModelPrice) -> PriceBook:
-        """Register an exact-match entry. Returns self, for chaining."""
+        """Register an exact-match entry. Returns self, for chaining.
+
+        As tokenfuse's ``PriceBook::insert``, a row set again is that id's
+        price on every date: it drops the id's long-prompt tier, its dated
+        schedule and its reroute.
+        """
+        self._long.pop(model, None)
+        self._schedule.pop(model, None)
+        self._served_by.pop(model, None)
         self._prices[model] = price
         return self
 
@@ -154,7 +164,15 @@ class PriceBook:
     ) -> PriceBook:
         """Give an exact entry a long-prompt rate (see `LongContext`).
         Returns self, for chaining. A model with no exact entry never has
-        one: the fallback is a single rate."""
+        one: the fallback is a single rate.
+
+        Raises:
+            ValueError: If the model's dated steps name no tier, as
+                tokenfuse's ``insert_long_context`` refuses it: every long
+                prompt after a step would be priced at the step's base rate.
+        """
+        if any(step.long is None for step in self._schedule.get(model, ())):
+            raise ValueError(f"{model!r} has dated steps with no long-prompt tier")
         self._long[model] = LongContext(above_prompt_tokens, price)
         return self
 
@@ -164,8 +182,21 @@ class PriceBook:
 
     def with_schedule(self, model: str, steps: list[PriceStep]) -> PriceBook:
         """Give an entry its dated prices, sorted by day (tokenfuse's
-        invariant 157). Returns self, for chaining."""
-        self._schedule[model] = tuple(sorted(steps, key=lambda s: s.starts))
+        invariant 157). Returns self, for chaining.
+
+        Raises:
+            ValueError: As tokenfuse's ``insert_schedule`` refuses them: no
+                steps, two steps on one day, or a step with no long-prompt
+                tier on a row that has one.
+        """
+        ordered = tuple(sorted(steps, key=lambda s: s.starts))
+        if not ordered:
+            raise ValueError(f"no steps for {model!r}: an unannounced schedule is no schedule")
+        if any(a.starts == b.starts for a, b in zip(ordered, ordered[1:], strict=False)):
+            raise ValueError(f"two steps on one day for {model!r}")
+        if model in self._long and any(step.long is None for step in ordered):
+            raise ValueError(f"a step with no long-prompt tier on {model!r}, which has one")
+        self._schedule[model] = ordered
         return self
 
     def with_reroute(self, model: str, on: date | None, served_by: str) -> PriceBook:
@@ -291,7 +322,8 @@ class PriceBook:
         Ported number-for-number from tokenfuse's published price book,
         `contracts/tokenfuse-constants.json` (`price_book.models` and
         `price_book.long_context`), as tokenfuse main carries it
-        after TAIPANBOX/tokenfuse#566 (2026-12-09), which is generated from `crates/gateway/src/pricebook.rs`
+        after TAIPANBOX/tokenfuse#566 (2026-12-09) and, for Vertex AI's
+        Gemini 3.8 and 3.7 Flash, TAIPANBOX/tokenfuse#578 (2026-12-10), which is generated from `crates/gateway/src/pricebook.rs`
         `default_price_book()`. Every rate as tokenfuse read it from the
         vendor's own page on 2026-10-13 (Anthropic, OpenAI, Google's Vertex
         AI, DeepSeek, Moonshot, Z.ai), the GPT-4.1 family as read on
@@ -509,14 +541,17 @@ class PriceBook:
             # 2026-10-08. No cache-write fee, so cache_write is the input
             # rate. Each choice the page leaves open is taken on the
             # over-charging side: the Gemini 3 family at its non-global
-            # rate (the id does not name the endpoint), Gemini 3.6, 3.7 and
-            # 3.8 Flash at the standard rate, not the introductory credit.
+            # rate (the id does not name the endpoint), Gemini 3.6 Flash at
+            # the standard rate, not the introductory credit. Gemini 3.8 and
+            # 3.7 Flash carry both dated prices tokenfuse reads from the page
+            # on 2026-12-10 (its invariant 157): the introductory rate here,
+            # the standard one as a step below.
             # Gemini 2.5 Pro and 3.1 Pro Preview carry their rate above 200K
             # prompt tokens as a long-prompt tier (read 2026-10-13); 3.1 Pro
             # Preview lists a Global row only.
-            .with_price("google/gemini-3.8-flash", ModelPrice(1.65, 8.25, 0.165, 1.65))
+            .with_price("google/gemini-3.8-flash", ModelPrice(0.825, 4.125, 0.0825, 0.825))
             .with_price("google/gemini-3.8-flash-cyber", ModelPrice(1.65, 8.25, 0.165, 1.65))
-            .with_price("google/gemini-3.7-flash", ModelPrice(1.65, 8.25, 0.165, 1.65))
+            .with_price("google/gemini-3.7-flash", ModelPrice(0.825, 4.125, 0.0825, 0.825))
             .with_price("google/gemini-3.6-flash", ModelPrice(1.65, 8.25, 0.165, 1.65))
             .with_price("google/gemini-3.5-flash", ModelPrice(1.65, 9.90, 0.165, 1.65))
             .with_price("google/gemini-3.5-flash-lite", ModelPrice(0.33, 2.75, 0.033, 0.33))
@@ -752,11 +787,15 @@ class PriceBook:
         # tokenfuse's invariant 157: every dated price step its published
         # book carries (`price_book.schedule`, status `steps`), read from the
         # Gemini API's and Vertex AI's price pages. 3.8 and 3.6 Flash's
-        # introductory 0.75 ends with 2026-12-31; Vertex AI's Gemini 4 Neon
+        # introductory 0.75 ends with 2026-12-31, and so does Vertex AI's
+        # non-global 0.825 for 3.8 and 3.7 Flash; Vertex AI's Gemini 4 Neon
         # and Hydrogen gain a cache-write fee on 2027-01-12.
         flash_standard = ModelPrice(1.50, 7.50, 0.15, 1.50)
         book.with_schedule("gemini-3.8-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
         book.with_schedule("gemini-3.6-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
+        vertex_flash_standard = ModelPrice(1.65, 8.25, 0.165, 1.65)
+        for vertex_flash in ("google/gemini-3.8-flash", "google/gemini-3.7-flash"):
+            book.with_schedule(vertex_flash, [PriceStep(date(2027, 1, 1), vertex_flash_standard)])
         book.with_schedule(
             "google/gemini-4-neon",
             [PriceStep(date(2027, 1, 12), ModelPrice(3.30, 16.50, 0.165, 4.125))],
