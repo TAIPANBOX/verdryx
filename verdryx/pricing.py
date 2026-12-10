@@ -164,7 +164,7 @@ class PriceBook:
         Ported number-for-number from tokenfuse's published price book,
         `contracts/tokenfuse-constants.json` (`price_book.models` and
         `price_book.long_context`), as tokenfuse main carries it
-        after TAIPANBOX/tokenfuse#562 (2026-12-09), which is generated from `crates/gateway/src/pricebook.rs`
+        after TAIPANBOX/tokenfuse#566 (2026-12-09), which is generated from `crates/gateway/src/pricebook.rs`
         `default_price_book()`. Every rate as tokenfuse read it from the
         vendor's own page on 2026-10-13 (Anthropic, OpenAI, Google's Vertex
         AI, DeepSeek, Moonshot, Z.ai), the GPT-4.1 family as read on
@@ -574,6 +574,24 @@ class PriceBook:
             .with_price("us.anthropic.claude-opus-5-5", ModelPrice(4.40, 22.00, 0.22, 5.50))
             .with_price("us.anthropic.claude-sonnet-5", ModelPrice(2.20, 11.00, 0.22, 2.75))
             .with_price("us.anthropic.claude-sonnet-5-5", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            # Amazon Bedrock in Europe (Frankfurt), eu-central-1, read by tokenfuse
+            # on 2026-12-09 from AWS's Price List offer file for the region
+            # (TAIPANBOX/tokenfuse#566). An id that names no region is priced at
+            # Frankfurt's rate. A Nova v1 cache write has no SKU and is priced at
+            # input; gpt-oss has no cache SKU, so its cache columns are input.
+            .with_price("amazon.nova-2-lite-v1:0", ModelPrice(0.429, 3.597, 0.10725, 0.00))
+            .with_price("amazon.nova-lite-v1:0", ModelPrice(0.078, 0.312, 0.0195, 0.00))
+            .with_price("amazon.nova-micro-v1:0", ModelPrice(0.046, 0.184, 0.0115, 0.00))
+            .with_price("amazon.nova-pro-v1:0", ModelPrice(1.05, 4.20, 0.2625, 0.00))
+            .with_price("eu.amazon.nova-2-lite-v1:0", ModelPrice(0.429, 3.597, 0.10725, 0.00))
+            .with_price("eu.amazon.nova-lite-v1:0", ModelPrice(0.078, 0.312, 0.0195, 0.00))
+            .with_price("eu.amazon.nova-micro-v1:0", ModelPrice(0.046, 0.184, 0.0115, 0.00))
+            .with_price("eu.amazon.nova-pro-v1:0", ModelPrice(1.05, 4.20, 0.2625, 0.00))
+            .with_price("global.amazon.nova-2-lite-v1:0", ModelPrice(0.39, 3.27, 0.0975, 0.00))
+            .with_price("openai.gpt-oss-120b", ModelPrice(0.20, 0.79, 0.20, 0.20))
+            .with_price("openai.gpt-oss-120b-1:0", ModelPrice(0.20, 0.79, 0.20, 0.20))
+            .with_price("openai.gpt-oss-20b", ModelPrice(0.09, 0.40, 0.09, 0.09))
+            .with_price("openai.gpt-oss-20b-1:0", ModelPrice(0.09, 0.40, 0.09, 0.09))
             .with_long_context(
                 "au.anthropic.claude-haiku-5-5", 100_000, ModelPrice(0.55, 2.75, 0.055, 0.6875)
             )
