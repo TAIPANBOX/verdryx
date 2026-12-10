@@ -761,17 +761,11 @@ def test_a_reroute_between_rates_pays_the_dearer_side_in_its_window() -> None:
     window = _ms("2027-05-06T10:00:00Z")
     after = _ms("2027-05-08T00:00:00Z")
     up = book(1.0, 4.0)
-    assert [up.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)] == [
-        pytest.approx(1.0),
-        pytest.approx(4.0),
-        pytest.approx(4.0),
-    ]
+    got_up = [up.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)]
+    assert got_up == pytest.approx([1.0, 4.0, 4.0])
     down = book(4.0, 1.0)
-    assert [down.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)] == [
-        pytest.approx(4.0),
-        pytest.approx(4.0),
-        pytest.approx(1.0),
-    ]
+    got_down = [down.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)]
+    assert got_down == pytest.approx([4.0, 4.0, 1.0])
     cycle = (
         PriceBook()
         .with_price("a", ModelPrice(2.0, 0.0))

@@ -22,6 +22,27 @@ avoid the fallback rate.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+
+_DAY_MS = 86_400_000
+_HOUR_MS = 3_600_000
+_MAX_SERVED_BY_DEPTH = 8
+
+
+def _phase(on: date | None, at_ms: int) -> str:
+    """Where `at_ms` falls against a vendor's date with no zone, as
+    tokenfuse's ``Phase::of``: ``before`` it has begun anywhere (10:00 UTC the
+    day before, midnight at UTC+14), ``window`` until it has begun everywhere
+    (12:00 UTC on the day, midnight at UTC-12), then ``after``. ``None`` is a
+    change already in effect."""
+    if on is None:
+        return "after"
+    midnight = (on - date(1970, 1, 1)).days * _DAY_MS
+    if at_ms < midnight - 14 * _HOUR_MS:
+        return "before"
+    if at_ms < midnight + 12 * _HOUR_MS:
+        return "window"
+    return "after"
 
 
 @dataclass(frozen=True)
@@ -75,6 +96,35 @@ class LongContext:
     price: ModelPrice
 
 
+@dataclass(frozen=True)
+class PriceStep:
+    """A dated price: from the vendor's day ``starts`` the row costs
+    ``price`` (and ``long`` above its prompt threshold, when it has one).
+
+    Mirrors ``tokenfuse_core::pricing::PriceStep`` (tokenfuse's invariant
+    157). ``starts`` is the vendor's date, which names no zone.
+    """
+
+    starts: date
+    price: ModelPrice
+    long: LongContext | None = None
+
+    def cost_usd(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+    ) -> float:
+        prompt = input_tokens + cache_read_tokens + cache_write_tokens
+        rate = (
+            self.long.price
+            if self.long is not None and prompt > self.long.above_prompt_tokens
+            else self.price
+        )
+        return rate.cost_usd(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+
+
 class PriceBook:
     """Model name -> ModelPrice lookup, with an optional conservative
     fallback for models with no exact entry.
@@ -91,6 +141,8 @@ class PriceBook:
         self._prices: dict[str, ModelPrice] = {}
         self._long: dict[str, LongContext] = {}
         self._fallback: ModelPrice | None = None
+        self._schedule: dict[str, tuple[PriceStep, ...]] = {}
+        self._served_by: dict[str, tuple[date | None, str]] = {}
 
     def with_price(self, model: str, price: ModelPrice) -> PriceBook:
         """Register an exact-match entry. Returns self, for chaining."""
@@ -109,6 +161,28 @@ class PriceBook:
     def long_context(self, model: str) -> LongContext | None:
         """`model`'s long-prompt rate, or None when it has none."""
         return self._long.get(model)
+
+    def with_schedule(self, model: str, steps: list[PriceStep]) -> PriceBook:
+        """Give an entry its dated prices, sorted by day (tokenfuse's
+        invariant 157). Returns self, for chaining."""
+        self._schedule[model] = tuple(sorted(steps, key=lambda s: s.starts))
+        return self
+
+    def with_reroute(self, model: str, on: date | None, served_by: str) -> PriceBook:
+        """From the vendor's day ``on`` (``None``: already in effect), the
+        vendor serves ``model`` with ``served_by`` and bills that model's
+        price (tokenfuse's invariant 156; a refused id is not served, so it
+        has no reroute). Returns self, for chaining."""
+        self._served_by[model] = (on, served_by)
+        return self
+
+    def schedules(self) -> list[tuple[str, tuple[PriceStep, ...]]]:
+        """Every dated schedule, sorted by model."""
+        return sorted(self._schedule.items())
+
+    def reroutes(self) -> list[tuple[str, date | None, str]]:
+        """Every reroute as ``(model, day or None, served_by)``, sorted by model."""
+        return [(m, on, t) for m, (on, t) in sorted(self._served_by.items())]
 
     def with_fallback(self, price: ModelPrice) -> PriceBook:
         """Set the price used for a model with no exact entry. Returns
@@ -156,6 +230,59 @@ class PriceBook:
             entry = long.price
         return entry.cost_usd(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
 
+    def price_at(
+        self,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        *,
+        at_ms: int,
+    ) -> float:
+        """USD cost of one call made at ``at_ms`` (milliseconds since the
+        epoch), as tokenfuse's ``PriceBook::cost_at`` charges it: the row's
+        price by its schedule, followed through a reroute to the model the
+        vendor serves the id with that day, and inside a dated change's window
+        (from 10:00 UTC the day before to 12:00 UTC on the day, the vendor's
+        date naming no zone) the dearer side. A cycle, a chain past
+        tokenfuse's depth or a target with no row is priced at the dearest
+        row visited. `price` is the undated row.
+        """
+        usage = (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+        return self._walk(model, usage, at_ms, [])[1]
+
+    def _own_at(self, model: str, usage: tuple[int, int, int, int], at_ms: int) -> float:
+        current = self.price(model, *usage)
+        for step in self._schedule.get(model, ()) if model in self._prices else ():
+            phase = _phase(step.starts, at_ms)
+            if phase == "before":
+                break
+            cost = step.cost_usd(*usage)
+            # Two windows a day apart overlap, so a step in its window does
+            # not end the walk: the next may be in its window too.
+            current = max(current, cost) if phase == "window" else cost
+        return current
+
+    def _walk(
+        self, model: str, usage: tuple[int, int, int, int], at_ms: int, visited: list[str]
+    ) -> tuple[bool, float]:
+        own = self._own_at(model, usage, at_ms)
+        visited.append(model)
+        reroute = self._served_by.get(model) if model in self._prices else None
+        if reroute is None:
+            return True, own
+        on, target = reroute
+        phase = _phase(on, at_ms)
+        if phase == "before":
+            return True, own
+        if len(visited) > _MAX_SERVED_BY_DEPTH or target in visited or target not in self._prices:
+            return False, own
+        followed, served = self._walk(target, usage, at_ms, visited)
+        if not followed:
+            return False, max(own, served)
+        return True, max(own, served) if phase == "window" else served
+
     @classmethod
     def default(cls) -> PriceBook:
         """The price book Verdryx's built-in adapters use unless a caller
@@ -185,6 +312,14 @@ class PriceBook:
         write tokens) is above the threshold is priced whole at the long
         rate. estate-gates' C3 reads only the `.with_price(...)` rows; the
         tiers are held by this repository's own pinned test.
+
+        Dated prices (tokenfuse's invariants 156 and 157) are mirrored with
+        `with_schedule` and `with_reroute`, as its published
+        `price_book.schedule` and `price_book.lifecycle` carry them after
+        TAIPANBOX/tokenfuse#578 (2026-12-10); `price_at` charges a call at its
+        own date as tokenfuse's `cost_at` does, and `price` stays the undated
+        row. Not mirrored: the cache floor and the per-row answers tokenfuse
+        publishes beside the rates, which price nothing here.
 
         Not mirrored: tokenfuse's fifth rate, the 1-hour cache write
         (`cache_write_1h_per_mtok`). `ModelPrice` here carries four rates
@@ -491,7 +626,7 @@ class PriceBook:
         )
         # Split in two expressions: one chain of every row trips the recursion
         # limit in ast-walking tools (the no-paid-by-default gate) at this length.
-        return (
+        book = (
             book
             #
             # Rows from tokenfuse's contracts/tokenfuse-constants.json on
@@ -614,3 +749,30 @@ class PriceBook:
             # relative to what is actually known.
             .with_fallback(ModelPrice(15.0, 75.0, 1.5, 18.75))
         )
+        # tokenfuse's invariant 157: every dated price step its published
+        # book carries (`price_book.schedule`, status `steps`), read from the
+        # Gemini API's and Vertex AI's price pages. 3.8 and 3.6 Flash's
+        # introductory 0.75 ends with 2026-12-31; Vertex AI's Gemini 4 Neon
+        # and Hydrogen gain a cache-write fee on 2027-01-12.
+        flash_standard = ModelPrice(1.50, 7.50, 0.15, 1.50)
+        book.with_schedule("gemini-3.8-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
+        book.with_schedule("gemini-3.6-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
+        book.with_schedule(
+            "google/gemini-4-neon",
+            [PriceStep(date(2027, 1, 12), ModelPrice(3.30, 16.50, 0.165, 4.125))],
+        )
+        book.with_schedule(
+            "google/gemini-4-hydrogen",
+            [PriceStep(date(2027, 1, 12), ModelPrice(1.65, 8.25, 0.0825, 2.0625))],
+        )
+        # tokenfuse's invariant 156: every id the Gemini API serves with
+        # another model and bills at that model's price
+        # (`price_book.lifecycle`, after `served_by`). Refusals (OpenAI,
+        # Anthropic, Vertex AI, Bedrock, and gemini-3.1-flash-lite from
+        # 2027-05-07) are not reroutes: a refused call is not served.
+        book.with_reroute("gemini-2.5-pro", date(2026, 12, 1), "gemini-3.8-flash")
+        book.with_reroute("gemini-2.5-flash", date(2026, 12, 1), "gemini-3.5-flash-lite")
+        book.with_reroute("gemini-3.7-flash", None, "gemini-3.8-flash")
+        book.with_reroute("gemini-3.5-flash", None, "gemini-3.6-flash")
+        book.with_reroute("gemini-4-argon", date(2026, 12, 15), "gemini-4-carbon")
+        return book
