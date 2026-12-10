@@ -37,3 +37,20 @@ Feature: The price book verdryx prices a judge with is tokenfuse's, tiers includ
     Given an OpenAI model sold under OpenRouter's openai/ name
     When verdryx looks up that name
     Then it holds the same four rates and the same long-prompt tier as the OpenAI name
+
+  # @test:test_price_book_default_schedule_matches_tokenfuse_pricebook
+  # @test:test_a_call_is_priced_at_its_own_date
+  Scenario: A call is priced at its own date, as tokenfuse's dated schedule has it
+    Given tokenfuse's published schedule, 3.8 Flash at 0.75 until 2026-12-31 and 1.50 from 2027-01-01
+    When verdryx prices a call of 1M input tokens on 2026-12-30 and on 2027-01-02
+    Then it costs 0.75 and 1.50
+    And a call from 10:00 UTC on 2026-12-31, when the date has begun somewhere, pays the dearer 1.50
+
+  # @test:test_price_book_default_reroutes_match_tokenfuse_pricebook
+  # @test:test_a_rerouted_id_is_priced_as_the_model_serving_it_that_day
+  # @test:test_a_reroute_between_rates_pays_the_dearer_side_in_its_window
+  Scenario: A retired id the vendor serves with another model is priced as that model
+    Given tokenfuse's published reroutes, gemini-3.7-flash and gemini-2.5-pro served by 3.8 Flash
+    When verdryx prices a call to either on 2027-01-02
+    Then it costs what 3.8 Flash costs that day
+    And inside a reroute's window the call pays the dearer of the two rows
