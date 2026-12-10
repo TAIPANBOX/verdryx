@@ -14,7 +14,7 @@ from datetime import date, datetime
 
 import pytest
 
-from verdryx.pricing import LongContext, ModelPrice, PriceBook
+from verdryx.pricing import LongContext, ModelPrice, PriceBook, PriceStep
 
 # ------------------------------------------------------------------
 # ModelPrice.cost_usd
@@ -239,8 +239,8 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("google/gemini-3.5-flash", 1.65, 9.90, 0.165, 1.65),
     ("google/gemini-3.5-flash-lite", 0.33, 2.75, 0.033, 0.33),
     ("google/gemini-3.6-flash", 1.65, 8.25, 0.165, 1.65),
-    ("google/gemini-3.7-flash", 1.65, 8.25, 0.165, 1.65),
-    ("google/gemini-3.8-flash", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-3.7-flash", 0.825, 4.125, 0.0825, 0.825),
+    ("google/gemini-3.8-flash", 0.825, 4.125, 0.0825, 0.825),
     ("google/gemini-3.8-flash-cyber", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-4-argon", 4.40, 22.00, 0.22, 4.40),
     ("google/gemini-4-carbon", 4.40, 22.00, 0.22, 4.40),
@@ -664,6 +664,8 @@ def test_price_book_default_fallback_never_raises_for_unknown_model() -> None:
 _EXPECTED_SCHEDULE = [
     ("gemini-3.6-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
     ("gemini-3.8-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
+    ("google/gemini-3.7-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-4-hydrogen", "2027-01-12", 1.65, 8.25, 0.0825, 2.0625),
     ("google/gemini-4-neon", "2027-01-12", 3.30, 16.50, 0.165, 4.125),
 ]
@@ -776,3 +778,86 @@ def test_a_reroute_between_rates_pays_the_dearer_side_in_its_window() -> None:
     assert cycle.price_at("a", 1_000_000, 0, at_ms=after) == pytest.approx(3.0)
     lost = PriceBook().with_price("a", ModelPrice(2.0, 0.0)).with_reroute("a", None, "gone")
     assert lost.price_at("a", 1_000_000, 0, at_ms=after) == pytest.approx(2.0)
+
+
+def _chain(n: int) -> PriceBook:
+    """``n`` ids, each served by the next and all in effect, priced n, n-1,
+    ..., 1: the shape of tokenfuse's ``MAX_SERVED_BY_DEPTH`` boundary."""
+    names = [f"m{i}" for i in range(n)]
+    book = PriceBook()
+    for i, name in enumerate(names):
+        book.with_price(name, ModelPrice(float(n - i), 0.0))
+    for i in range(n - 1):
+        book.with_reroute(names[i], None, names[i + 1])
+    return book
+
+
+def test_a_chain_past_tokenfuses_depth_is_priced_at_the_dearest_row() -> None:
+    """tokenfuse follows a reroute chain through four hops
+    (``MAX_SERVED_BY_DEPTH = 4``): five ids end at the last, priced 1; six
+    stop at the fifth and are priced at the dearest row visited, 6."""
+    at = _ms("2027-01-02T00:00:00Z")
+    assert _chain(5).price_at("m0", 1_000_000, 0, at_ms=at) == pytest.approx(1.0)
+    assert _chain(6).price_at("m0", 1_000_000, 0, at_ms=at) == pytest.approx(6.0)
+
+
+def test_an_operators_row_is_the_price_on_every_date() -> None:
+    """As tokenfuse's ``PriceBook::insert``: a row set again drops the id's
+    schedule, its long-prompt tier and its reroute, so 3.8 Flash set to 5.00
+    costs 5.00 in 2027 too, and gemini-2.5-pro set to 5.00 is no longer
+    priced as 3.8 Flash."""
+    jan = _ms("2027-01-02T00:00:00Z")
+    flash = PriceBook.default().with_price("gemini-3.8-flash", ModelPrice(5.0, 5.0))
+    assert flash.price_at("gemini-3.8-flash", 1_000_000, 0, at_ms=jan) == pytest.approx(5.0)
+    assert "gemini-3.8-flash" not in dict(flash.schedules())
+    pro = PriceBook.default().with_price("gemini-2.5-pro", ModelPrice(5.0, 5.0))
+    assert pro.price_at("gemini-2.5-pro", 1_000_000, 0, at_ms=jan) == pytest.approx(5.0)
+    assert pro.price("gemini-2.5-pro", 300_000, 0) == pytest.approx(1.5)
+
+
+def test_a_schedule_tokenfuse_refuses_is_refused() -> None:
+    """As tokenfuse's ``insert_schedule``: no steps, two steps on one day and,
+    on a row with a long-prompt tier, a step with none are refused; so is a
+    tier for a row whose steps name none (``insert_long_context``)."""
+    step = PriceStep(date(2027, 1, 1), ModelPrice(2.0, 0.0))
+    with pytest.raises(ValueError):
+        PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [])
+    with pytest.raises(ValueError):
+        PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [step, step])
+    tiered = PriceBook().with_price("a", ModelPrice(1.0, 0.0))
+    tiered.with_long_context("a", 100, ModelPrice(3.0, 0.0))
+    with pytest.raises(ValueError):
+        tiered.with_schedule("a", [step])
+    stepped = PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [step])
+    with pytest.raises(ValueError):
+        stepped.with_long_context("a", 100, ModelPrice(3.0, 0.0))
+
+
+#: The same inputs tokenfuse's tests price, and what tokenfuse charges:
+#: (model, instant, milliseconds before it, USD for 1M input tokens). From
+#: its ``a_scheduled_price_takes_effect_on_its_date``,
+#: ``vertex_3_8_and_3_7_flash_carry_their_introductory_and_standard_prices``
+#: and ``a_rerouted_id_is_priced_as_its_replacement_from_the_step``.
+_TOKENFUSE_CHARGES = [
+    ("gemini-3.8-flash", "2026-12-30T12:00:00Z", 0, 0.75),
+    ("gemini-3.8-flash", "2026-12-31T10:00:00Z", 0, 1.50),
+    ("gemini-3.8-flash", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("google/gemini-3.8-flash", "2026-12-31T10:00:00Z", 1, 0.825),
+    ("google/gemini-3.8-flash", "2026-12-31T10:00:00Z", 0, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01T12:00:00Z", 1, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01T12:00:00Z", 0, 1.65),
+    ("google/gemini-3.7-flash", "2026-12-31T10:00:00Z", 1, 0.825),
+    ("google/gemini-3.7-flash", "2027-01-01T12:00:00Z", 0, 1.65),
+    ("google/gemini-3.6-flash", "2027-01-02T00:00:00Z", 0, 1.65),
+    ("gemini-3.7-flash", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("gemini-2.5-pro", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("gemini-2.5-pro", "2026-11-01T00:00:00Z", 0, 0.75),
+]
+
+
+@pytest.mark.parametrize(("model", "at", "minus_ms", "usd"), _TOKENFUSE_CHARGES)
+def test_price_at_charges_what_tokenfuse_charges(
+    model: str, at: str, minus_ms: int, usd: float
+) -> None:
+    got = PriceBook.default().price_at(model, 1_000_000, 0, at_ms=_ms(at) - minus_ms)
+    assert got == pytest.approx(usd)
