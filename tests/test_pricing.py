@@ -10,9 +10,11 @@ Python side the same way tokenfuse catches it on the Rust side.
 
 from __future__ import annotations
 
+from datetime import date, datetime
+
 import pytest
 
-from verdryx.pricing import LongContext, ModelPrice, PriceBook
+from verdryx.pricing import LongContext, ModelPrice, PriceBook, PriceStep
 
 # ------------------------------------------------------------------
 # ModelPrice.cost_usd
@@ -237,8 +239,8 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("google/gemini-3.5-flash", 1.65, 9.90, 0.165, 1.65),
     ("google/gemini-3.5-flash-lite", 0.33, 2.75, 0.033, 0.33),
     ("google/gemini-3.6-flash", 1.65, 8.25, 0.165, 1.65),
-    ("google/gemini-3.7-flash", 1.65, 8.25, 0.165, 1.65),
-    ("google/gemini-3.8-flash", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-3.7-flash", 0.825, 4.125, 0.0825, 0.825),
+    ("google/gemini-3.8-flash", 0.825, 4.125, 0.0825, 0.825),
     ("google/gemini-3.8-flash-cyber", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-4-argon", 4.40, 22.00, 0.22, 4.40),
     ("google/gemini-4-carbon", 4.40, 22.00, 0.22, 4.40),
@@ -649,3 +651,213 @@ def test_price_book_default_fallback_never_raises_for_unknown_model() -> None:
     # resolves to a (conservative) price rather than raising ValueError.
     cost = PriceBook.default().price("anything-goes-here", input_tokens=1, output_tokens=1)
     assert cost > 0.0
+
+
+# ------------------------------------------------------------------
+# Dated prices: tokenfuse's schedules (its invariant 157) and reroutes (156)
+# ------------------------------------------------------------------
+
+#: (model, first day, input, output, cache read, cache write) of every dated
+#: step in tokenfuse's published price book, the `price_book.schedule` rows
+#: whose status is `steps`, as tokenfuse carries it after
+#: TAIPANBOX/tokenfuse#578 (2026-12-10), sorted by model.
+_EXPECTED_SCHEDULE = [
+    ("gemini-3.6-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
+    ("gemini-3.8-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
+    ("google/gemini-3.7-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-4-hydrogen", "2027-01-12", 1.65, 8.25, 0.0825, 2.0625),
+    ("google/gemini-4-neon", "2027-01-12", 3.30, 16.50, 0.165, 4.125),
+]
+
+#: (model, date or None for a reroute in effect when read, the model serving
+#: it), every `price_book.lifecycle` row whose `after` is `served_by`, at the
+#: same commit. A refusal is not here: a refused id is not served, so it has
+#: no other price.
+_EXPECTED_REROUTES = [
+    ("gemini-2.5-flash", "2026-12-01", "gemini-3.5-flash-lite"),
+    ("gemini-2.5-pro", "2026-12-01", "gemini-3.8-flash"),
+    ("gemini-3.5-flash", None, "gemini-3.6-flash"),
+    ("gemini-3.7-flash", None, "gemini-3.8-flash"),
+    ("gemini-4-argon", "2026-12-15", "gemini-4-carbon"),
+]
+
+
+def _ms(iso: str) -> int:
+    return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
+
+
+def test_price_book_default_schedule_matches_tokenfuse_pricebook() -> None:
+    got = [
+        (
+            model,
+            step.starts.isoformat(),
+            step.price.input_per_mtok_usd,
+            step.price.output_per_mtok_usd,
+            step.price.cache_read_per_mtok_usd,
+            step.price.cache_write_per_mtok_usd,
+        )
+        for model, steps in PriceBook.default().schedules()
+        for step in steps
+    ]
+    assert got == _EXPECTED_SCHEDULE
+
+
+def test_price_book_default_reroutes_match_tokenfuse_pricebook() -> None:
+    got = [
+        (model, on.isoformat() if on else None, target)
+        for model, on, target in PriceBook.default().reroutes()
+    ]
+    assert got == _EXPECTED_REROUTES
+
+
+def test_a_call_is_priced_at_its_own_date() -> None:
+    """Mirrors tokenfuse's a_scheduled_price_takes_effect_on_its_date: 3.8
+    Flash's 1M input tokens cost 0.75 on 2026-12-30 and 1.50 on 2027-01-02.
+    The vendor's date names no zone, so from 10:00 UTC on 2026-12-31 (midnight
+    at UTC+14) to 12:00 UTC on 2027-01-01 a call pays the dearer side; one
+    millisecond before the window it is still 0.75. The undated price is the
+    row."""
+    book = PriceBook.default()
+
+    def at(ms: int) -> float:
+        return book.price_at("gemini-3.8-flash", 1_000_000, 0, at_ms=ms)
+
+    assert at(_ms("2026-12-30T12:00:00Z")) == pytest.approx(0.75)
+    assert at(_ms("2026-12-31T10:00:00Z") - 1) == pytest.approx(0.75)
+    assert at(_ms("2026-12-31T10:00:00Z")) == pytest.approx(1.50)
+    assert at(_ms("2027-01-02T00:00:00Z")) == pytest.approx(1.50)
+    assert book.price("gemini-3.8-flash", 1_000_000, 0) == pytest.approx(0.75)
+
+
+def test_a_rerouted_id_is_priced_as_the_model_serving_it_that_day() -> None:
+    """Mirrors tokenfuse's a_rerouted_id_is_priced_as_its_replacement_from_the_step:
+    the Gemini API serves gemini-3.7-flash and gemini-2.5-pro with 3.8 Flash and
+    bills its price, so both follow it to 1.50 on 2027-01-02; before 2.5 Pro's
+    reroute date its own row (0.75) is the price."""
+    book = PriceBook.default()
+    jan = _ms("2027-01-02T00:00:00Z")
+    assert book.price_at("gemini-3.7-flash", 1_000_000, 0, at_ms=jan) == pytest.approx(1.50)
+    assert book.price_at("gemini-2.5-pro", 1_000_000, 0, at_ms=jan) == pytest.approx(1.50)
+    nov = _ms("2026-11-01T00:00:00Z")
+    assert book.price_at("gemini-2.5-pro", 1_000_000, 0, at_ms=nov) == pytest.approx(0.75)
+
+
+def test_a_reroute_between_rates_pays_the_dearer_side_in_its_window() -> None:
+    """A test book, as tokenfuse's chains_cycles_refusals_and_unknown_targets:
+    `old` at 1.00 served by `new` at 4.00 from 2027-05-07 costs 1.00 before
+    10:00 UTC on 2027-05-06, 4.00 in the window and after it; the other way
+    round the window pays the dearer 4.00 and after it the cheaper 1.00. A
+    cycle and a target with no row are priced at the id's own row."""
+
+    def book(old: float, new: float) -> PriceBook:
+        return (
+            PriceBook()
+            .with_price("old", ModelPrice(old, 0.0))
+            .with_price("new", ModelPrice(new, 0.0))
+            .with_reroute("old", date(2027, 5, 7), "new")
+            .with_fallback(ModelPrice(15.0, 75.0, 1.5, 18.75))
+        )
+
+    before = _ms("2027-05-06T10:00:00Z") - 1
+    window = _ms("2027-05-06T10:00:00Z")
+    after = _ms("2027-05-08T00:00:00Z")
+    up = book(1.0, 4.0)
+    got_up = [up.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)]
+    assert got_up == pytest.approx([1.0, 4.0, 4.0])
+    down = book(4.0, 1.0)
+    got_down = [down.price_at("old", 1_000_000, 0, at_ms=t) for t in (before, window, after)]
+    assert got_down == pytest.approx([4.0, 4.0, 1.0])
+    cycle = (
+        PriceBook()
+        .with_price("a", ModelPrice(2.0, 0.0))
+        .with_price("b", ModelPrice(3.0, 0.0))
+        .with_reroute("a", None, "b")
+        .with_reroute("b", None, "a")
+    )
+    assert cycle.price_at("a", 1_000_000, 0, at_ms=after) == pytest.approx(3.0)
+    lost = PriceBook().with_price("a", ModelPrice(2.0, 0.0)).with_reroute("a", None, "gone")
+    assert lost.price_at("a", 1_000_000, 0, at_ms=after) == pytest.approx(2.0)
+
+
+def _chain(n: int) -> PriceBook:
+    """``n`` ids, each served by the next and all in effect, priced n, n-1,
+    ..., 1: the shape of tokenfuse's ``MAX_SERVED_BY_DEPTH`` boundary."""
+    names = [f"m{i}" for i in range(n)]
+    book = PriceBook()
+    for i, name in enumerate(names):
+        book.with_price(name, ModelPrice(float(n - i), 0.0))
+    for i in range(n - 1):
+        book.with_reroute(names[i], None, names[i + 1])
+    return book
+
+
+def test_a_chain_past_tokenfuses_depth_is_priced_at_the_dearest_row() -> None:
+    """tokenfuse follows a reroute chain through four hops
+    (``MAX_SERVED_BY_DEPTH = 4``): five ids end at the last, priced 1; six
+    stop at the fifth and are priced at the dearest row visited, 6."""
+    at = _ms("2027-01-02T00:00:00Z")
+    assert _chain(5).price_at("m0", 1_000_000, 0, at_ms=at) == pytest.approx(1.0)
+    assert _chain(6).price_at("m0", 1_000_000, 0, at_ms=at) == pytest.approx(6.0)
+
+
+def test_an_operators_row_is_the_price_on_every_date() -> None:
+    """As tokenfuse's ``PriceBook::insert``: a row set again drops the id's
+    schedule, its long-prompt tier and its reroute, so 3.8 Flash set to 5.00
+    costs 5.00 in 2027 too, and gemini-2.5-pro set to 5.00 is no longer
+    priced as 3.8 Flash."""
+    jan = _ms("2027-01-02T00:00:00Z")
+    flash = PriceBook.default().with_price("gemini-3.8-flash", ModelPrice(5.0, 5.0))
+    assert flash.price_at("gemini-3.8-flash", 1_000_000, 0, at_ms=jan) == pytest.approx(5.0)
+    assert "gemini-3.8-flash" not in dict(flash.schedules())
+    pro = PriceBook.default().with_price("gemini-2.5-pro", ModelPrice(5.0, 5.0))
+    assert pro.price_at("gemini-2.5-pro", 1_000_000, 0, at_ms=jan) == pytest.approx(5.0)
+    assert pro.price("gemini-2.5-pro", 300_000, 0) == pytest.approx(1.5)
+
+
+def test_a_schedule_tokenfuse_refuses_is_refused() -> None:
+    """As tokenfuse's ``insert_schedule``: no steps, two steps on one day and,
+    on a row with a long-prompt tier, a step with none are refused; so is a
+    tier for a row whose steps name none (``insert_long_context``)."""
+    step = PriceStep(date(2027, 1, 1), ModelPrice(2.0, 0.0))
+    with pytest.raises(ValueError):
+        PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [])
+    with pytest.raises(ValueError):
+        PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [step, step])
+    tiered = PriceBook().with_price("a", ModelPrice(1.0, 0.0))
+    tiered.with_long_context("a", 100, ModelPrice(3.0, 0.0))
+    with pytest.raises(ValueError):
+        tiered.with_schedule("a", [step])
+    stepped = PriceBook().with_price("a", ModelPrice(1.0, 0.0)).with_schedule("a", [step])
+    with pytest.raises(ValueError):
+        stepped.with_long_context("a", 100, ModelPrice(3.0, 0.0))
+
+
+#: The same inputs tokenfuse's tests price, and what tokenfuse charges:
+#: (model, instant, milliseconds before it, USD for 1M input tokens). From
+#: its ``a_scheduled_price_takes_effect_on_its_date``,
+#: ``vertex_3_8_and_3_7_flash_carry_their_introductory_and_standard_prices``
+#: and ``a_rerouted_id_is_priced_as_its_replacement_from_the_step``.
+_TOKENFUSE_CHARGES = [
+    ("gemini-3.8-flash", "2026-12-30T12:00:00Z", 0, 0.75),
+    ("gemini-3.8-flash", "2026-12-31T10:00:00Z", 0, 1.50),
+    ("gemini-3.8-flash", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("google/gemini-3.8-flash", "2026-12-31T10:00:00Z", 1, 0.825),
+    ("google/gemini-3.8-flash", "2026-12-31T10:00:00Z", 0, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01T12:00:00Z", 1, 1.65),
+    ("google/gemini-3.8-flash", "2027-01-01T12:00:00Z", 0, 1.65),
+    ("google/gemini-3.7-flash", "2026-12-31T10:00:00Z", 1, 0.825),
+    ("google/gemini-3.7-flash", "2027-01-01T12:00:00Z", 0, 1.65),
+    ("google/gemini-3.6-flash", "2027-01-02T00:00:00Z", 0, 1.65),
+    ("gemini-3.7-flash", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("gemini-2.5-pro", "2027-01-02T00:00:00Z", 0, 1.50),
+    ("gemini-2.5-pro", "2026-11-01T00:00:00Z", 0, 0.75),
+]
+
+
+@pytest.mark.parametrize(("model", "at", "minus_ms", "usd"), _TOKENFUSE_CHARGES)
+def test_price_at_charges_what_tokenfuse_charges(
+    model: str, at: str, minus_ms: int, usd: float
+) -> None:
+    got = PriceBook.default().price_at(model, 1_000_000, 0, at_ms=_ms(at) - minus_ms)
+    assert got == pytest.approx(usd)

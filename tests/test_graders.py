@@ -10,6 +10,7 @@ in this file.
 from __future__ import annotations
 
 import re
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -36,7 +37,7 @@ from verdryx.graders import (
     build_graders,
 )
 from verdryx.models import DEFAULT_OUTCOME_SCORES, Completion, EvalCase, GraderKind
-from verdryx.pricing import ModelPrice, PriceBook
+from verdryx.pricing import ModelPrice, PriceBook, PriceStep
 
 #: A minimal, provider-shape tool definition, reused across the
 #: ToolTraceGrader / complete_with_tools tests below.
@@ -1361,3 +1362,27 @@ def test_typryx_client_timeout_says_typryx_did_not_answer_in_time_not_that_it_is
     assert slow_typryx in message
     assert "could not reach" not in message
     assert "k1" not in message
+
+
+def test_anthropic_adapter_prices_a_call_at_its_own_date() -> None:
+    """The adapter prices each call through ``PriceBook.price_at`` at the
+    instant it was made: a row at 1.00 that steps to 2.00 on 2027-01-01 costs
+    1.00 for a call on 2026-12-30 and 2.00 for one on 2027-01-02."""
+    book = (
+        PriceBook()
+        .with_price("weird-model", ModelPrice(1.0, 1.0))
+        .with_schedule("weird-model", [PriceStep(date(2027, 1, 1), ModelPrice(2.0, 2.0))])
+    )
+    response = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="hi")],
+        usage=SimpleNamespace(input_tokens=1_000_000, output_tokens=0),
+    )
+    costs: list[float] = []
+    for now_ms in (1_798_632_000_000, 1_798_848_000_000):
+        adapter = AnthropicAdapter(model="weird-model", price_book=book, clock=lambda t=now_ms: t)
+        mock_client = MagicMock()
+        mock_client.messages.create.return_value = response
+        with patch.object(adapter, "_get_client", return_value=mock_client):
+            _text, _tokens, cost = adapter.complete("p")
+        costs.append(cost)
+    assert costs == pytest.approx([1.0, 2.0])
