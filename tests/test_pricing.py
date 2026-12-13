@@ -238,7 +238,7 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("google/gemini-3.1-pro-preview", 2.00, 12.00, 0.20, 2.00),
     ("google/gemini-3.5-flash", 1.65, 9.90, 0.165, 1.65),
     ("google/gemini-3.5-flash-lite", 0.33, 2.75, 0.033, 0.33),
-    ("google/gemini-3.6-flash", 1.65, 8.25, 0.165, 1.65),
+    ("google/gemini-3.6-flash", 0.825, 4.125, 0.0825, 0.825),
     ("google/gemini-3.7-flash", 0.825, 4.125, 0.0825, 0.825),
     ("google/gemini-3.8-flash", 0.825, 4.125, 0.0825, 0.825),
     ("google/gemini-3.8-flash-cyber", 1.65, 8.25, 0.165, 1.65),
@@ -265,6 +265,7 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("gpt-6.1-terra", 1.00, 5.00, 0.05, 1.25),
     ("gpt-6.2-astra", 8.00, 40.00, 0.40, 10.00),
     ("gpt-6.2-sol", 2.00, 10.00, 0.10, 2.50),
+    ("gpt-6.3-astra", 8.00, 40.00, 0.40, 10.00),
     ("jp.anthropic.claude-fable-5", 11.00, 55.00, 1.10, 13.75),
     ("jp.anthropic.claude-fable-5-1", 11.00, 55.00, 0.275, 13.75),
     ("jp.anthropic.claude-fable-5-2", 8.80, 44.00, 0.22, 11.00),
@@ -300,6 +301,7 @@ _EXPECTED_DEFAULT_ENTRIES = [
     ("openai/gpt-6.1-terra", 1.00, 5.00, 0.05, 1.25),
     ("openai/gpt-6.2-astra", 8.00, 40.00, 0.40, 10.00),
     ("openai/gpt-6.2-sol", 2.00, 10.00, 0.10, 2.50),
+    ("openai/gpt-6.3-astra", 8.00, 40.00, 0.40, 10.00),
     ("openai/o1", 15.00, 60.00, 7.50, 15.00),
     ("us.anthropic.claude-fable-5", 11.00, 55.00, 1.10, 13.75),
     ("us.anthropic.claude-fable-5-1", 11.00, 55.00, 0.275, 13.75),
@@ -494,6 +496,7 @@ _OPENAI_IDS = [
     "gpt-6.1-terra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    "gpt-6.3-astra",
     "o1",
 ]
 
@@ -660,10 +663,12 @@ def test_price_book_default_fallback_never_raises_for_unknown_model() -> None:
 #: (model, first day, input, output, cache read, cache write) of every dated
 #: step in tokenfuse's published price book, the `price_book.schedule` rows
 #: whose status is `steps`, as tokenfuse carries it after
-#: TAIPANBOX/tokenfuse#578 (2026-12-10), sorted by model.
+#: TAIPANBOX/tokenfuse#578 (2026-12-10) and its 3.6 Flash follow-up
+#: (tokenfuse 3a593f1, closes tokenfuse#586), sorted by model.
 _EXPECTED_SCHEDULE = [
     ("gemini-3.6-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
     ("gemini-3.8-flash", "2027-01-01", 1.50, 7.50, 0.15, 1.50),
+    ("google/gemini-3.6-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-3.7-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-3.8-flash", "2027-01-01", 1.65, 8.25, 0.165, 1.65),
     ("google/gemini-4-hydrogen", "2027-01-12", 1.65, 8.25, 0.0825, 2.0625),
@@ -848,6 +853,7 @@ _TOKENFUSE_CHARGES = [
     ("google/gemini-3.8-flash", "2027-01-01T12:00:00Z", 0, 1.65),
     ("google/gemini-3.7-flash", "2026-12-31T10:00:00Z", 1, 0.825),
     ("google/gemini-3.7-flash", "2027-01-01T12:00:00Z", 0, 1.65),
+    ("google/gemini-3.6-flash", "2026-12-31T10:00:00Z", 1, 0.825),
     ("google/gemini-3.6-flash", "2027-01-02T00:00:00Z", 0, 1.65),
     ("gemini-3.7-flash", "2027-01-02T00:00:00Z", 0, 1.50),
     ("gemini-2.5-pro", "2027-01-02T00:00:00Z", 0, 1.50),
