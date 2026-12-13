@@ -542,18 +542,18 @@ class PriceBook:
             # 2026-10-08. No cache-write fee, so cache_write is the input
             # rate. Each choice the page leaves open is taken on the
             # over-charging side: the Gemini 3 family at its non-global
-            # rate (the id does not name the endpoint), Gemini 3.6 Flash at
-            # the standard rate, not the introductory credit. Gemini 3.8 and
-            # 3.7 Flash carry both dated prices tokenfuse reads from the page
-            # on 2026-12-10 (its invariant 157): the introductory rate here,
-            # the standard one as a step below.
+            # rate (the id does not name the endpoint). Gemini 3.8, 3.7 and
+            # 3.6 Flash carry both dated prices tokenfuse reads from the page
+            # on 2026-12-10 (its invariant 157; 3.6 Flash in tokenfuse
+            # 3a593f1): the introductory rate here, the standard one as a step
+            # below.
             # Gemini 2.5 Pro and 3.1 Pro Preview carry their rate above 200K
             # prompt tokens as a long-prompt tier (read 2026-10-13); 3.1 Pro
             # Preview lists a Global row only.
             .with_price("google/gemini-3.8-flash", ModelPrice(0.825, 4.125, 0.0825, 0.825))
             .with_price("google/gemini-3.8-flash-cyber", ModelPrice(1.65, 8.25, 0.165, 1.65))
             .with_price("google/gemini-3.7-flash", ModelPrice(0.825, 4.125, 0.0825, 0.825))
-            .with_price("google/gemini-3.6-flash", ModelPrice(1.65, 8.25, 0.165, 1.65))
+            .with_price("google/gemini-3.6-flash", ModelPrice(0.825, 4.125, 0.0825, 0.825))
             .with_price("google/gemini-3.5-flash", ModelPrice(1.65, 9.90, 0.165, 1.65))
             .with_price("google/gemini-3.5-flash-lite", ModelPrice(0.33, 2.75, 0.033, 0.33))
             .with_price("google/gemini-3.1-flash-lite", ModelPrice(0.275, 1.65, 0.0275, 0.275))
@@ -585,6 +585,9 @@ class PriceBook:
             # the same page: no prompt-length tier is stated for either.
             .with_price("gpt-6.2-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
             .with_price("gpt-6.2-sol", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            # gpt-6.3-astra, read 2026-12-13 from the same page at the same
+            # rates as gpt-6.2-astra, no prompt-length tier (tokenfuse#598).
+            .with_price("gpt-6.3-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
             .with_price("gpt-6-sol", ModelPrice(2.00, 10.00, 0.20, 2.50))
             .with_long_context("gpt-6-sol", 272_000, ModelPrice(4.00, 15.00, 0.40, 5.00))
             .with_price("gpt-6-luna", ModelPrice(0.10, 0.50, 0.01, 0.125))
@@ -644,6 +647,7 @@ class PriceBook:
             .with_long_context("openai/gpt-6.1-terra", 272_000, ModelPrice(2.00, 7.50, 0.10, 2.50))
             .with_price("openai/gpt-6.2-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
             .with_price("openai/gpt-6.2-sol", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("openai/gpt-6.3-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
             .with_price("openai/o1", ModelPrice(15.00, 60.00, 7.50, 15.00))
             #
             # First-party APIs at their default endpoint, read by tokenfuse
@@ -789,13 +793,17 @@ class PriceBook:
         # book carries (`price_book.schedule`, status `steps`), read from the
         # Gemini API's and Vertex AI's price pages. 3.8 and 3.6 Flash's
         # introductory 0.75 ends with 2026-12-31, and so does Vertex AI's
-        # non-global 0.825 for 3.8 and 3.7 Flash; Vertex AI's Gemini 4 Neon
+        # non-global 0.825 for 3.8, 3.7 and 3.6 Flash; Vertex AI's Gemini 4 Neon
         # and Hydrogen gain a cache-write fee on 2027-01-12.
         flash_standard = ModelPrice(1.50, 7.50, 0.15, 1.50)
         book.with_schedule("gemini-3.8-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
         book.with_schedule("gemini-3.6-flash", [PriceStep(date(2027, 1, 1), flash_standard)])
         vertex_flash_standard = ModelPrice(1.65, 8.25, 0.165, 1.65)
-        for vertex_flash in ("google/gemini-3.8-flash", "google/gemini-3.7-flash"):
+        for vertex_flash in (
+            "google/gemini-3.8-flash",
+            "google/gemini-3.7-flash",
+            "google/gemini-3.6-flash",
+        ):
             book.with_schedule(vertex_flash, [PriceStep(date(2027, 1, 1), vertex_flash_standard)])
         book.with_schedule(
             "google/gemini-4-neon",
