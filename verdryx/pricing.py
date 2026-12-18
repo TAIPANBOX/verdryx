@@ -763,6 +763,12 @@ class PriceBook:
             .with_price("eu.amazon.nova-micro-v1:0", ModelPrice(0.046, 0.184, 0.0115, 0.00))
             .with_price("eu.amazon.nova-pro-v1:0", ModelPrice(1.05, 4.20, 0.2625, 0.00))
             .with_price("global.amazon.nova-2-lite-v1:0", ModelPrice(0.39, 3.27, 0.0975, 0.00))
+            # Amazon Bedrock in the US (us-east-1) cross-region ids, the rates tokenfuse
+            # carries for them (same Nova v1 cache-write convention as above).
+            .with_price("us.amazon.nova-2-lite-v1:0", ModelPrice(0.33, 2.75, 0.0825, 0.00))
+            .with_price("us.amazon.nova-lite-v1:0", ModelPrice(0.06, 0.24, 0.015, 0.00))
+            .with_price("us.amazon.nova-micro-v1:0", ModelPrice(0.035, 0.14, 0.00875, 0.00))
+            .with_price("us.amazon.nova-pro-v1:0", ModelPrice(0.80, 3.20, 0.20, 0.00))
             .with_price("openai.gpt-oss-120b", ModelPrice(0.20, 0.79, 0.20, 0.20))
             .with_price("openai.gpt-oss-120b-1:0", ModelPrice(0.20, 0.79, 0.20, 0.20))
             .with_price("openai.gpt-oss-20b", ModelPrice(0.09, 0.40, 0.09, 0.09))
