@@ -14,8 +14,8 @@
 
 </div>
 
-Line coverage of the `verdryx` package: **98%** (`2250/2296` statements).
-`@measured CI run 45906812282, job test, pytest --cov=verdryx 2026-11-26` (python 3.11). CI holds
+Line coverage of the `verdryx` package: **98%** (`2631/2679` statements).
+`@measured CI run 50408105890, job test, pytest --cov=verdryx 2026-12-18` (python 3.11). CI holds
 it against `.coverage-floor` (97, a ratchet that only rises; the target is 90).
 Unlike the tests badge above, this figure is not gated (see CLAUDE.md invariant
 11): recomputing it inside a gate would mean running the full suite inside a
