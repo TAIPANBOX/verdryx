@@ -322,10 +322,10 @@ class PriceBook:
 
         Ported number-for-number from tokenfuse's published price book,
         `contracts/tokenfuse-constants.json` (`price_book.models` and
-        `price_book.long_context`), as tokenfuse main carries it
-        after TAIPANBOX/tokenfuse#566 (2026-12-09) and, for Vertex AI's
-        Gemini 3.8 and 3.7 Flash, TAIPANBOX/tokenfuse#578 (2026-12-10), which is generated from `crates/gateway/src/pricebook.rs`
-        `default_price_book()`. Every rate as tokenfuse read it from the
+        `price_book.long_context`), as tokenfuse v1.36.0 carries it
+        (TAIPANBOX/tokenfuse#634, 2026-12-24), which is generated from
+        `crates/gateway/src/pricebook.rs` `default_price_book()`. Every rate as
+        tokenfuse read it from the
         vendor's own page on 2026-10-13 (Anthropic, OpenAI, Google's Vertex
         AI, DeepSeek, Moonshot, Z.ai), the GPT-4.1 family as read on
         2026-10-14, Gemini 2.5 Flash and Flash-Lite and the Gemini 3.x Flash
@@ -353,6 +353,10 @@ class PriceBook:
         own date as tokenfuse's `cost_at` does, and `price` stays the undated
         row. Not mirrored: the cache floor and the per-row answers tokenfuse
         publishes beside the rates, which price nothing here.
+
+        Not mirrored: the multiples tokenfuse 1.36.0 puts on a call that asks
+        for a faster tier or for US-only inference (its invariant 171). No
+        judge call here asks for either, so every one is billed at its row.
 
         Not mirrored: tokenfuse's fifth rate, the 1-hour cache write
         (`cache_write_1h_per_mtok`). `ModelPrice` here carries four rates
@@ -787,6 +791,352 @@ class PriceBook:
             )
             .with_long_context(
                 "us.anthropic.claude-haiku-5-5", 100_000, ModelPrice(0.55, 2.75, 0.055, 0.6875)
+            )
+        )
+        book = (
+            book
+            #
+            # Rows tokenfuse v1.36.0 added (contracts/tokenfuse-constants.json at that
+            # tag), mirrored 2026-12-24. Claude Opus 5.6, Sonnet 5.6 and the `-fast` ids:
+            .with_price("anthropic.claude-opus-5-6", ModelPrice(4.40, 22.00, 0.22, 5.50))
+            .with_price("anthropic.claude-sonnet-5-6", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("anthropic/claude-opus-5.6", ModelPrice(4.00, 20.00, 0.20, 5.00))
+            .with_price("anthropic/claude-sonnet-5.6", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("claude-fable-5-2-fast", ModelPrice(16.00, 80.00, 0.40, 20.00))
+            .with_price("claude-mythos-5-2-fast", ModelPrice(16.00, 80.00, 0.40, 20.00))
+            .with_price("claude-opus-5-6", ModelPrice(4.00, 20.00, 0.20, 5.00))
+            .with_price("claude-sonnet-5-6", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("global.anthropic.claude-opus-5-6", ModelPrice(4.00, 20.00, 0.20, 5.00))
+            .with_price("global.anthropic.claude-sonnet-5-6", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("in.anthropic.claude-sonnet-5-6", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("us.anthropic.claude-opus-5-6", ModelPrice(4.40, 22.00, 0.22, 5.50))
+            .with_price("us.anthropic.claude-sonnet-5-6", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            # OpenAI's pro, cyber and other ids at the vendor's list rate, and the
+            # OpenRouter names of the same models.
+            .with_price("gpt-5.2-pro", ModelPrice(21.00, 168.00, 21.00, 21.00))
+            .with_price("gpt-5.4-pro", ModelPrice(30.00, 180.00, 30.00, 30.00))
+            .with_price("gpt-5.5-pro", ModelPrice(30.00, 180.00, 30.00, 30.00))
+            .with_price("gpt-5.6-cyber", ModelPrice(12.50, 75.00, 1.25, 15.625))
+            .with_price("gpt-6-astra-healthcare", ModelPrice(10.00, 50.00, 1.00, 12.50))
+            .with_price("gpt-6-astra-law", ModelPrice(10.00, 50.00, 1.00, 12.50))
+            .with_price("gpt-6-cyber", ModelPrice(20.00, 100.00, 2.00, 25.00))
+            .with_price("gpt-6-rosalind", ModelPrice(10.00, 50.00, 1.00, 12.50))
+            .with_price("gpt-6.2-astra-healthcare", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("gpt-6.2-astra-law", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("gpt-6.2-cyber", ModelPrice(40.00, 200.00, 2.00, 50.00))
+            .with_price("gpt-6.3-astra-healthcare", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("gpt-6.3-astra-law", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("openai/gpt-5.2-pro", ModelPrice(21.00, 168.00, 21.00, 21.00))
+            .with_price("openai/gpt-5.2-pro:batch", ModelPrice(10.50, 84.00, 10.50, 10.50))
+            .with_price("openai/gpt-5.4-pro", ModelPrice(30.00, 180.00, 30.00, 30.00))
+            .with_price("openai/gpt-5.4-pro:batch", ModelPrice(15.00, 90.00, 15.00, 15.00))
+            .with_price("openai/gpt-5.5-pro", ModelPrice(30.00, 180.00, 30.00, 30.00))
+            .with_price("openai/gpt-5.5-pro:batch", ModelPrice(15.00, 90.00, 15.00, 15.00))
+            .with_price("openai/gpt-5.6-cyber", ModelPrice(12.50, 75.00, 1.25, 15.625))
+            .with_price("openai/gpt-6-astra-pro", ModelPrice(10.00, 50.00, 1.00, 12.50))
+            .with_price("openai/gpt-6-cyber", ModelPrice(20.00, 100.00, 2.00, 25.00))
+            .with_price("openai/gpt-6.2-astra-pro", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("openai/gpt-6.2-cyber", ModelPrice(40.00, 200.00, 2.00, 50.00))
+        )
+        book = (
+            book
+            # OpenAI's models on Amazon Bedrock, in the same artifact.
+            .with_price("global.openai.gpt-5.4", ModelPrice(2.75, 16.50, 0.275, 2.75))
+            .with_price("global.openai.gpt-5.5", ModelPrice(5.50, 33.00, 0.55, 5.50))
+            .with_price("global.openai.gpt-5.6-cyber", ModelPrice(12.50, 75.00, 1.25, 15.625))
+            .with_price("global.openai.gpt-5.6-luna", ModelPrice(0.20, 1.20, 0.02, 0.25))
+            .with_price("global.openai.gpt-5.6-sol", ModelPrice(5.00, 30.00, 0.50, 6.25))
+            .with_price("global.openai.gpt-5.6-terra", ModelPrice(2.00, 12.00, 0.20, 2.50))
+            .with_price("global.openai.gpt-6-astra", ModelPrice(10.00, 50.00, 1.00, 12.50))
+            .with_price("global.openai.gpt-6-cyber", ModelPrice(20.00, 100.00, 2.00, 25.00))
+            .with_price("global.openai.gpt-6-luna", ModelPrice(0.10, 0.50, 0.01, 0.125))
+            .with_price("global.openai.gpt-6-sol", ModelPrice(2.00, 10.00, 0.20, 2.50))
+            .with_price("global.openai.gpt-6.1-sol", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("global.openai.gpt-6.1-terra", ModelPrice(1.00, 5.00, 0.05, 1.25))
+            .with_price("global.openai.gpt-6.2-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price("global.openai.gpt-6.2-cyber", ModelPrice(40.00, 200.00, 2.00, 50.00))
+            .with_price("global.openai.gpt-6.2-sol", ModelPrice(2.00, 10.00, 0.10, 2.50))
+            .with_price("global.openai.gpt-6.3-astra", ModelPrice(8.00, 40.00, 0.40, 10.00))
+            .with_price(
+                "global.openai.gpt-daybreak-blue-5.6-sol", ModelPrice(5.00, 30.00, 0.50, 6.25)
+            )
+            .with_price(
+                "global.openai.gpt-daybreak-blue-6-luna", ModelPrice(0.10, 0.50, 0.01, 0.125)
+            )
+            .with_price(
+                "global.openai.gpt-daybreak-blue-6-sol", ModelPrice(2.00, 10.00, 0.20, 2.50)
+            )
+            .with_price("in.openai.gpt-5.6-luna", ModelPrice(0.22, 1.32, 0.022, 0.275))
+            .with_price("in.openai.gpt-5.6-terra", ModelPrice(2.20, 13.20, 0.22, 2.75))
+            .with_price("openai.gpt-5.4", ModelPrice(2.75, 16.50, 0.275, 2.75))
+            .with_price("openai.gpt-5.5", ModelPrice(5.50, 33.00, 0.55, 5.50))
+            .with_price("openai.gpt-5.6-cyber", ModelPrice(13.75, 82.50, 1.375, 17.1875))
+            .with_price("openai.gpt-5.6-luna", ModelPrice(0.22, 1.32, 0.022, 0.275))
+            .with_price("openai.gpt-5.6-sol", ModelPrice(5.50, 33.00, 0.55, 6.875))
+            .with_price("openai.gpt-5.6-terra", ModelPrice(2.20, 13.20, 0.22, 2.75))
+            .with_price("openai.gpt-6-astra", ModelPrice(11.00, 55.00, 1.10, 13.75))
+            .with_price("openai.gpt-6-cyber", ModelPrice(22.00, 110.00, 2.20, 27.50))
+            .with_price("openai.gpt-6-luna", ModelPrice(0.11, 0.55, 0.011, 0.1375))
+            .with_price("openai.gpt-6-sol", ModelPrice(2.20, 11.00, 0.22, 2.75))
+            .with_price("openai.gpt-6.1-sol", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("openai.gpt-6.1-terra", ModelPrice(1.10, 5.50, 0.055, 1.375))
+            .with_price("openai.gpt-6.2-astra", ModelPrice(8.80, 44.00, 0.44, 11.00))
+            .with_price("openai.gpt-6.2-cyber", ModelPrice(44.00, 220.00, 2.20, 55.00))
+            .with_price("openai.gpt-6.2-sol", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("openai.gpt-6.3-astra", ModelPrice(8.80, 44.00, 0.44, 11.00))
+            .with_price("openai.gpt-daybreak-blue-5.6-sol", ModelPrice(5.50, 33.00, 0.55, 6.875))
+            .with_price("openai.gpt-daybreak-blue-6-luna", ModelPrice(0.11, 0.55, 0.011, 0.1375))
+            .with_price("openai.gpt-daybreak-blue-6-sol", ModelPrice(2.20, 11.00, 0.22, 2.75))
+            .with_price("us-gov.openai.gpt-5.4", ModelPrice(3.375, 20.25, 0.3375, 3.375))
+            .with_price("us-gov.openai.gpt-5.6-cyber", ModelPrice(16.875, 101.25, 1.6875, 21.09375))
+            .with_price("us-gov.openai.gpt-5.6-luna", ModelPrice(0.27, 1.62, 0.027, 0.3375))
+            .with_price("us-gov.openai.gpt-5.6-terra", ModelPrice(2.70, 16.20, 0.27, 3.375))
+            .with_price("us.openai.gpt-5.4", ModelPrice(2.75, 16.50, 0.275, 2.75))
+            .with_price("us.openai.gpt-5.5", ModelPrice(5.50, 33.00, 0.55, 5.50))
+            .with_price("us.openai.gpt-5.6-cyber", ModelPrice(13.75, 82.50, 1.375, 17.1875))
+            .with_price("us.openai.gpt-5.6-luna", ModelPrice(0.22, 1.32, 0.022, 0.275))
+            .with_price("us.openai.gpt-5.6-sol", ModelPrice(5.50, 33.00, 0.55, 6.875))
+            .with_price("us.openai.gpt-5.6-terra", ModelPrice(2.20, 13.20, 0.22, 2.75))
+            .with_price("us.openai.gpt-6-astra", ModelPrice(11.00, 55.00, 1.10, 13.75))
+            .with_price("us.openai.gpt-6-cyber", ModelPrice(22.00, 110.00, 2.20, 27.50))
+            .with_price("us.openai.gpt-6-luna", ModelPrice(0.11, 0.55, 0.011, 0.1375))
+            .with_price("us.openai.gpt-6-sol", ModelPrice(2.20, 11.00, 0.22, 2.75))
+            .with_price("us.openai.gpt-6.1-sol", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("us.openai.gpt-6.1-terra", ModelPrice(1.10, 5.50, 0.055, 1.375))
+            .with_price("us.openai.gpt-6.2-astra", ModelPrice(8.80, 44.00, 0.44, 11.00))
+            .with_price("us.openai.gpt-6.2-cyber", ModelPrice(44.00, 220.00, 2.20, 55.00))
+            .with_price("us.openai.gpt-6.2-sol", ModelPrice(2.20, 11.00, 0.11, 2.75))
+            .with_price("us.openai.gpt-6.3-astra", ModelPrice(8.80, 44.00, 0.44, 11.00))
+            .with_price("us.openai.gpt-daybreak-blue-5.6-sol", ModelPrice(5.50, 33.00, 0.55, 6.875))
+            .with_price("us.openai.gpt-daybreak-blue-6-luna", ModelPrice(0.11, 0.55, 0.011, 0.1375))
+            .with_price("us.openai.gpt-daybreak-blue-6-sol", ModelPrice(2.20, 11.00, 0.22, 2.75))
+        )
+        book = (
+            book
+            # The long-prompt tiers of the same artifact.
+            .with_long_context(
+                "global.openai.gpt-5.4", 272_000, ModelPrice(5.50, 24.75, 0.55, 5.50)
+            )
+            .with_long_context(
+                "global.openai.gpt-5.5", 272_000, ModelPrice(11.00, 49.50, 1.10, 11.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-5.6-cyber", 272_000, ModelPrice(25.00, 112.50, 2.50, 31.25)
+            )
+            .with_long_context(
+                "global.openai.gpt-5.6-luna", 272_000, ModelPrice(0.40, 1.80, 0.04, 0.50)
+            )
+            .with_long_context(
+                "global.openai.gpt-5.6-sol", 272_000, ModelPrice(10.00, 45.00, 1.00, 12.50)
+            )
+            .with_long_context(
+                "global.openai.gpt-5.6-terra", 272_000, ModelPrice(4.00, 18.00, 0.40, 5.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6-astra", 272_000, ModelPrice(20.00, 75.00, 2.00, 25.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6-cyber", 272_000, ModelPrice(40.00, 150.00, 4.00, 50.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6-luna", 272_000, ModelPrice(0.20, 0.75, 0.02, 0.25)
+            )
+            .with_long_context(
+                "global.openai.gpt-6-sol", 272_000, ModelPrice(4.00, 15.00, 0.40, 5.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.1-sol", 272_000, ModelPrice(4.00, 15.00, 0.20, 5.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.1-terra", 272_000, ModelPrice(2.00, 7.50, 0.10, 2.50)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.2-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.2-cyber", 272_000, ModelPrice(80.00, 300.00, 4.00, 100.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.2-sol", 272_000, ModelPrice(4.00, 15.00, 0.20, 5.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-6.3-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context(
+                "global.openai.gpt-daybreak-blue-5.6-sol",
+                272_000,
+                ModelPrice(10.00, 45.00, 1.00, 12.50),
+            )
+            .with_long_context(
+                "global.openai.gpt-daybreak-blue-6-luna",
+                272_000,
+                ModelPrice(0.20, 0.75, 0.02, 0.25),
+            )
+            .with_long_context(
+                "global.openai.gpt-daybreak-blue-6-sol",
+                272_000,
+                ModelPrice(4.00, 15.00, 0.40, 5.00),
+            )
+            .with_long_context("gpt-5.4-pro", 272_000, ModelPrice(60.00, 270.00, 60.00, 60.00))
+            .with_long_context("gpt-5.5-pro", 272_000, ModelPrice(60.00, 270.00, 60.00, 60.00))
+            .with_long_context("gpt-5.6-cyber", 272_000, ModelPrice(25.00, 112.50, 2.50, 31.25))
+            .with_long_context(
+                "gpt-6-astra-healthcare", 272_000, ModelPrice(20.00, 75.00, 2.00, 25.00)
+            )
+            .with_long_context("gpt-6-astra-law", 272_000, ModelPrice(20.00, 75.00, 2.00, 25.00))
+            .with_long_context("gpt-6-cyber", 272_000, ModelPrice(40.00, 150.00, 4.00, 50.00))
+            .with_long_context("gpt-6-rosalind", 272_000, ModelPrice(20.00, 75.00, 2.00, 25.00))
+            .with_long_context("gpt-6.2-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00))
+            .with_long_context(
+                "gpt-6.2-astra-healthcare", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context("gpt-6.2-astra-law", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00))
+            .with_long_context("gpt-6.2-cyber", 272_000, ModelPrice(80.00, 300.00, 4.00, 100.00))
+            .with_long_context("gpt-6.2-sol", 272_000, ModelPrice(4.00, 15.00, 0.20, 5.00))
+            .with_long_context("gpt-6.3-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00))
+            .with_long_context(
+                "gpt-6.3-astra-healthcare", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context("gpt-6.3-astra-law", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00))
+            .with_long_context(
+                "in.openai.gpt-5.6-luna", 272_000, ModelPrice(0.44, 1.98, 0.044, 0.55)
+            )
+            .with_long_context(
+                "in.openai.gpt-5.6-terra", 272_000, ModelPrice(4.40, 19.80, 0.44, 5.50)
+            )
+            .with_long_context("openai.gpt-5.4", 272_000, ModelPrice(5.50, 24.75, 0.55, 5.50))
+            .with_long_context("openai.gpt-5.5", 272_000, ModelPrice(11.00, 49.50, 1.10, 11.00))
+            .with_long_context(
+                "openai.gpt-5.6-cyber", 272_000, ModelPrice(27.50, 123.75, 2.75, 34.375)
+            )
+            .with_long_context("openai.gpt-5.6-luna", 272_000, ModelPrice(0.44, 1.98, 0.044, 0.55))
+            .with_long_context("openai.gpt-5.6-sol", 272_000, ModelPrice(11.00, 49.50, 1.10, 13.75))
+            .with_long_context("openai.gpt-5.6-terra", 272_000, ModelPrice(4.40, 19.80, 0.44, 5.50))
+            .with_long_context("openai.gpt-6-astra", 272_000, ModelPrice(22.00, 82.50, 2.20, 27.50))
+            .with_long_context(
+                "openai.gpt-6-cyber", 272_000, ModelPrice(44.00, 165.00, 4.40, 55.00)
+            )
+            .with_long_context("openai.gpt-6-luna", 272_000, ModelPrice(0.22, 0.825, 0.022, 0.275))
+            .with_long_context("openai.gpt-6-sol", 272_000, ModelPrice(4.40, 16.50, 0.44, 5.50))
+            .with_long_context("openai.gpt-6.1-sol", 272_000, ModelPrice(4.40, 16.50, 0.22, 5.50))
+            .with_long_context("openai.gpt-6.1-terra", 272_000, ModelPrice(2.20, 8.25, 0.11, 2.75))
+            .with_long_context(
+                "openai.gpt-6.2-astra", 272_000, ModelPrice(17.60, 66.00, 0.88, 22.00)
+            )
+            .with_long_context(
+                "openai.gpt-6.2-cyber", 272_000, ModelPrice(88.00, 330.00, 4.40, 110.00)
+            )
+            .with_long_context("openai.gpt-6.2-sol", 272_000, ModelPrice(4.40, 16.50, 0.22, 5.50))
+            .with_long_context(
+                "openai.gpt-6.3-astra", 272_000, ModelPrice(17.60, 66.00, 0.88, 22.00)
+            )
+            .with_long_context(
+                "openai.gpt-daybreak-blue-5.6-sol", 272_000, ModelPrice(11.00, 49.50, 1.10, 13.75)
+            )
+            .with_long_context(
+                "openai.gpt-daybreak-blue-6-luna", 272_000, ModelPrice(0.22, 0.825, 0.022, 0.275)
+            )
+            .with_long_context(
+                "openai.gpt-daybreak-blue-6-sol", 272_000, ModelPrice(4.40, 16.50, 0.44, 5.50)
+            )
+            .with_long_context(
+                "openai/gpt-5.4-pro", 272_000, ModelPrice(60.00, 270.00, 60.00, 60.00)
+            )
+            .with_long_context(
+                "openai/gpt-5.4-pro:batch", 272_000, ModelPrice(30.00, 135.00, 30.00, 30.00)
+            )
+            .with_long_context(
+                "openai/gpt-5.5-pro", 272_000, ModelPrice(60.00, 270.00, 60.00, 60.00)
+            )
+            .with_long_context(
+                "openai/gpt-5.5-pro:batch", 272_000, ModelPrice(30.00, 135.00, 30.00, 30.00)
+            )
+            .with_long_context(
+                "openai/gpt-5.6-cyber", 272_000, ModelPrice(25.00, 112.50, 2.50, 31.25)
+            )
+            .with_long_context(
+                "openai/gpt-6-astra-pro", 272_000, ModelPrice(20.00, 75.00, 2.00, 25.00)
+            )
+            .with_long_context(
+                "openai/gpt-6-cyber", 272_000, ModelPrice(40.00, 150.00, 4.00, 50.00)
+            )
+            .with_long_context(
+                "openai/gpt-6.2-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context(
+                "openai/gpt-6.2-astra-pro", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context(
+                "openai/gpt-6.2-cyber", 272_000, ModelPrice(80.00, 300.00, 4.00, 100.00)
+            )
+            .with_long_context("openai/gpt-6.2-sol", 272_000, ModelPrice(4.00, 15.00, 0.20, 5.00))
+            .with_long_context(
+                "openai/gpt-6.3-astra", 272_000, ModelPrice(16.00, 60.00, 0.80, 20.00)
+            )
+            .with_long_context(
+                "us-gov.openai.gpt-5.4", 272_000, ModelPrice(6.75, 30.375, 0.675, 6.75)
+            )
+            .with_long_context(
+                "us-gov.openai.gpt-5.6-cyber", 272_000, ModelPrice(33.75, 151.875, 3.375, 42.1875)
+            )
+            .with_long_context(
+                "us-gov.openai.gpt-5.6-luna", 272_000, ModelPrice(0.54, 2.43, 0.054, 0.675)
+            )
+            .with_long_context(
+                "us-gov.openai.gpt-5.6-terra", 272_000, ModelPrice(5.40, 24.30, 0.54, 6.75)
+            )
+            .with_long_context("us.openai.gpt-5.4", 272_000, ModelPrice(5.50, 24.75, 0.55, 5.50))
+            .with_long_context("us.openai.gpt-5.5", 272_000, ModelPrice(11.00, 49.50, 1.10, 11.00))
+            .with_long_context(
+                "us.openai.gpt-5.6-cyber", 272_000, ModelPrice(27.50, 123.75, 2.75, 34.375)
+            )
+            .with_long_context(
+                "us.openai.gpt-5.6-luna", 272_000, ModelPrice(0.44, 1.98, 0.044, 0.55)
+            )
+            .with_long_context(
+                "us.openai.gpt-5.6-sol", 272_000, ModelPrice(11.00, 49.50, 1.10, 13.75)
+            )
+            .with_long_context(
+                "us.openai.gpt-5.6-terra", 272_000, ModelPrice(4.40, 19.80, 0.44, 5.50)
+            )
+            .with_long_context(
+                "us.openai.gpt-6-astra", 272_000, ModelPrice(22.00, 82.50, 2.20, 27.50)
+            )
+            .with_long_context(
+                "us.openai.gpt-6-cyber", 272_000, ModelPrice(44.00, 165.00, 4.40, 55.00)
+            )
+            .with_long_context(
+                "us.openai.gpt-6-luna", 272_000, ModelPrice(0.22, 0.825, 0.022, 0.275)
+            )
+            .with_long_context("us.openai.gpt-6-sol", 272_000, ModelPrice(4.40, 16.50, 0.44, 5.50))
+            .with_long_context(
+                "us.openai.gpt-6.1-sol", 272_000, ModelPrice(4.40, 16.50, 0.22, 5.50)
+            )
+            .with_long_context(
+                "us.openai.gpt-6.1-terra", 272_000, ModelPrice(2.20, 8.25, 0.11, 2.75)
+            )
+            .with_long_context(
+                "us.openai.gpt-6.2-astra", 272_000, ModelPrice(17.60, 66.00, 0.88, 22.00)
+            )
+            .with_long_context(
+                "us.openai.gpt-6.2-cyber", 272_000, ModelPrice(88.00, 330.00, 4.40, 110.00)
+            )
+            .with_long_context(
+                "us.openai.gpt-6.2-sol", 272_000, ModelPrice(4.40, 16.50, 0.22, 5.50)
+            )
+            .with_long_context(
+                "us.openai.gpt-6.3-astra", 272_000, ModelPrice(17.60, 66.00, 0.88, 22.00)
+            )
+            .with_long_context(
+                "us.openai.gpt-daybreak-blue-5.6-sol",
+                272_000,
+                ModelPrice(11.00, 49.50, 1.10, 13.75),
+            )
+            .with_long_context(
+                "us.openai.gpt-daybreak-blue-6-luna", 272_000, ModelPrice(0.22, 0.825, 0.022, 0.275)
+            )
+            .with_long_context(
+                "us.openai.gpt-daybreak-blue-6-sol", 272_000, ModelPrice(4.40, 16.50, 0.44, 5.50)
             )
             #
             # Conservative fallback for anything not listed above (mirrors
