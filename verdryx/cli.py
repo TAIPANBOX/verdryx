@@ -60,7 +60,13 @@ from typing import Any, NoReturn
 from verdryx import findings as findings_mod
 from verdryx import slo
 from verdryx.config import ENV_TYPRYX_KEY_FILE, Config
-from verdryx.costper import UNTAGGED, cost_per_outcome, load_records, load_run_records
+from verdryx.costper import (
+    UNTAGGED,
+    cost_per_outcome,
+    load_records,
+    load_run_records,
+    outcome_rows,
+)
 from verdryx.drift import DEFAULT_CONFIDENCE, DEFAULT_THRESHOLD, compute_drift
 from verdryx.events import EventLog, resolve_events_path
 from verdryx.graders import (
@@ -703,6 +709,13 @@ def _cmd_drift(args: argparse.Namespace, config: Config) -> None:
 
 def _cmd_cost_per_correct(args: argparse.Namespace, _config: Config) -> None:
     source = args.traces if args.traces else args.input
+    if args.json:
+        try:
+            rows = outcome_rows(source)
+        except ValueError as e:
+            _die(str(e))
+        print(json.dumps(rows, indent=2))
+        return
     records = load_records(source)
     report = cost_per_outcome(records)
 
@@ -1333,6 +1346,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--traces",
         metavar="DIR",
         help="directory of tokenfuse Parquet trace segments (TOKENFUSE_DATA_DIR)",
+    )
+    p_cost.add_argument(
+        "--json",
+        action="store_true",
+        help="print one object per outcome label, costs in whole microdollars",
     )
 
     p_slo = sub.add_parser(

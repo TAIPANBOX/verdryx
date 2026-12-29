@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/verdryx/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11+-3776AB.svg)
-![tests](https://img.shields.io/badge/tests-1186-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-1206-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-1%20(mvp)-success.svg)
 
@@ -104,7 +104,7 @@ flowchart TB
   SPEC[["agent-passport: the spec"]] -.->|governs| BUS
 ```
 
-- **Consumes**: outcome-tagged traces and records exported by **TokenFuse** (via `tokenfuse outcomes --json` or Parquet traces).
+- **Consumes**: outcome-tagged traces and records exported by **TokenFuse** (Parquet traces).
 - **Produces**: cost-per-correct metrics, quality scores, drift reports, and `source: verdryx` events.
 - **Talks to**: **TokenFuse** (its LLM judge can route through TokenFuse via `base_url`, and TokenFuse is the source of the traces Verdryx scores); **Wardryx** reads the `slo_burn` events in this plane's event file when `WARDRYX_SIGNAL_EVENTS` names it (Wardryx 2.5.0), and a policy of Wardryx's own can hold the agent's calls for a person while its error budget is spent.
 
@@ -687,12 +687,46 @@ the same way tokenfuse-core does it
 - A Breaker-blocked call (`decision` one of tokenfuse's nine block
   reasons, mirroring `is_blocked_decision()`) is still counted, but
   excluded from cost -- its `cost_microusd` is an avoided estimate, never a
-  real settled charge.
+  real settled charge. Its outcome tag still counts.
+- A guardrail's cost row (`decision` `guardrail`, `guardrail_intervened` or
+  `guardrail_estimated`) is spend and not a call. `verdryx model-swaps` does
+  not count it as a served call either.
 
 Rows with no `run_id` column at all are kept as independent per-call
 records, for backward compatibility with trace files that predate it: an
 untagged row then has no run to fold into and is dropped, same as before
 this reduction existed.
+
+### Machine output, and how it relates to `tokenfuse outcomes --json`
+
+`verdryx cost-per-correct --json` prints an array with one object per outcome
+label, labels sorted and the runs without one last (two of the four rows from
+the shared data set in `tests/parity/`):
+
+```json
+[
+  {"outcome": "case_resolved", "runs": 5, "total_cost_microusd": 6018159,
+   "mean_cost_microusd": 1203631, "calls": 13, "blocked_calls": 0},
+  {"outcome": null, "runs": 1, "total_cost_microusd": 95503,
+   "mean_cost_microusd": 95503, "calls": 2, "blocked_calls": 0}
+]
+```
+
+It is the array `tokenfuse outcomes --json` prints, with the same keys and
+the same meaning, plus `mean_cost_microusd` (the total divided by the runs,
+truncated). Over the data set tokenfuse publishes, the two agree to the
+microdollar, and a test holds it. There is no `overall` row; the text table
+keeps it.
+
+- From a trace, totals are sums of the rows' integer microdollars.
+- From an NDJSON or CSV export, `cost_usd` values are added as decimals and
+  each label's total is rounded once, half to even. `calls` and
+  `blocked_calls` are `null`, because such a record is one run and does not
+  say. A missing label (`null`, empty or `(untagged)`) is `null`.
+- The output of `tokenfuse outcomes --json` is not an input: it is already
+  summed per label. Point both tools at the same trace instead.
+- A trace whose tag is literally `(untagged)` keeps its own row here, as in
+  tokenfuse; the text table puts it with the untagged runs.
 
 ---
 
@@ -893,13 +927,16 @@ verdryx baseline <run-id-printed-above> --db verdryx.db --label "v1"
 verdryx eval evalset.json --model stub --db verdryx.db
 verdryx drift --baseline <baseline-id> --db verdryx.db --window 3
 
-# Unit economics from a tokenfuse outcomes export (NDJSON, CSV, or Parquet
-# of {"outcome": ..., "cost_usd": ...} records):
+# Unit economics from an export of runs (NDJSON or CSV of
+# {"outcome": ..., "cost_usd": ...} records):
 verdryx cost-per-correct --input outcomes.ndjson
 
 # ...or straight from a tokenfuse Parquet trace directory (requires the
 # traces extra):
 verdryx cost-per-correct --traces $TOKENFUSE_DATA_DIR
+
+# ...as JSON, in whole microdollars:
+verdryx cost-per-correct --traces $TOKENFUSE_DATA_DIR --json
 ```
 
 `--model stub` selects a deterministic, network-free adapter, useful for
@@ -946,7 +983,9 @@ is what makes "it works on my machine" mean the same versions everywhere.
 All eval/judge network calls are behind the injected `LLMAdapter` protocol,
 so the test suite runs fully offline against `StubLLMAdapter`. The `traces`
 extra is optional: without it, the Parquet-reading tests skip themselves via
-`pytest.importorskip` instead of failing.
+`pytest.importorskip` instead of failing, except
+`tests/test_costper_parity.py`, which fails: a parity check that did not run
+is not a pass.
 
 Verdryx is one plane of the TAIPANBOX agent-governance stack, alongside
 [Engram](https://github.com/TAIPANBOX/engram) (memory), TokenFuse (spend

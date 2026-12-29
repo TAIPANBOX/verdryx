@@ -1,0 +1,7 @@
+# Byte-for-byte copies of tokenfuse's shared outcome data set.
+# tests/test_costper_parity.py holds every sha256 below. Do not edit a copy.
+repository: TAIPANBOX/tokenfuse
+commit: f2faf75b0e7e6887f1438d20c09df9f8571bfde8
+path: contracts/fixtures/outcomes
+sha256: e94b72334f74d844b59d34c7251feaba594d702b9889b97effeada242637a0db  calls.parquet
+sha256: 1d548ba09ec4929d0d089f4d17793460ef636ef8cb90de913d0712c15191c351  expected.json

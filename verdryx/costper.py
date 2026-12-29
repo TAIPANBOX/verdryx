@@ -1,13 +1,15 @@
 """Cost-per-outcome unit economics from a flat outcome+cost record export.
 
 Three input shapes, all funneling into the same {"outcome": <str>,
-"cost_usd": <float>} record shape that `cost_per_outcome` consumes:
+"cost_usd": <float>} record shape that `cost_per_outcome` consumes (the
+whole-microdollar rows `outcome_rows` returns are built beside it, and add a
+trace's integers without a float):
 
 - NDJSON or CSV of already-resolved records, one row per unit of work (a
-  run or a case), each tagged with its final outcome -- for example a
-  `tokenfuse outcomes --json` export (after converting its cost_microusd
-  column to cost_usd by dividing by 1_000_000) or a hand-rolled export from
-  agent-event / trace outcome tags. See `read_ndjson`/`read_csv`.
+  run or a case), each tagged with its final outcome, with its cost in
+  `cost_usd` -- a hand-rolled export from agent-event / trace outcome tags.
+  (`tokenfuse outcomes --json` is not such a file: it prints one row per
+  outcome label, already summed.) See `read_ndjson`/`read_csv`.
 - A tokenfuse Parquet trace (a single `*.parquet` file, or a directory of
   them, e.g. TOKENFUSE_DATA_DIR) read directly via `read_parquet`.
 
@@ -28,6 +30,8 @@ run_id-bearing trace:
 - A Breaker-blocked call (`decision` one of tokenfuse's nine block
   reasons) is still counted, but excluded from cost -- its `cost_microusd`
   is an avoided estimate, never a real settled charge.
+- A guardrail's cost row (`decision` `guardrail`, `guardrail_intervened` or
+  `guardrail_estimated`) adds its cost and is not a call.
 
 See `read_parquet`'s docstring for what is and is not covered, including
 the narrower behavior kept for files with no `run_id` column at all.
@@ -38,6 +42,7 @@ from __future__ import annotations
 import csv
 import json
 from collections.abc import Iterable, Mapping
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -92,6 +97,10 @@ class _CallRow(NamedTuple):
     agent_id: str
     key_id: str
     ts_millis: int | None
+    #: The trace's own integer, which `outcome_rows` totals. Last and
+    #: defaulted only so that a row built by hand can leave it out; the one
+    #: reader always sets it.
+    cost_microusd: int = 0
 
 
 #: The nine Breaker block-decision wire strings (tokenfuse's
@@ -143,6 +152,12 @@ _REFUSED_DECISIONS = frozenset({"wardryx_deny", "wardryx_hold"})
 #: as `held_calls`, because `verdryx slo --holds-spend-no-budget` has to tell
 #: "a person was asked" from "the call was refused".
 _HOLD_DECISION = "wardryx_hold"
+
+
+#: A guardrail's charge on a call another row already counts (tokenfuse's
+#: crates/core/src/outcomes.rs `is_cost_only_decision`): its cost is spend,
+#: and it is not a call.
+_COST_ONLY_DECISIONS = frozenset({"guardrail", "guardrail_intervened", "guardrail_estimated"})
 
 
 def _is_blocked_decision(decision: str) -> bool:
@@ -240,9 +255,7 @@ def read_parquet(path: str | Path) -> list[dict[str, Any]]:
     Breaker-blocked call (see `_is_blocked_decision`) is still counted, but
     its cost is excluded, since a blocked call's `cost_microusd` is an
     avoided estimate, never a real settled charge. See `_reduce_call_rows`
-    and this module's docstring. Prefer an already-reduced export (e.g.
-    `tokenfuse outcomes --json`) via `read_ndjson`/`read_csv` if you would
-    rather not depend on this reduction.
+    and this module's docstring.
 
     Raises:
         ImportError: If pyarrow is not installed.
@@ -260,9 +273,11 @@ _PARQUET_MODEL_COLUMN = "model"
 def read_served_models(path: str | Path) -> list[Any]:
     """Read which model each traced call was sent to, for `verdryx.swaps`.
 
-    One `swaps.ServedCall` per row, in file order, from five of tokenfuse's
+    One `swaps.ServedCall` per call, in file order, from five of tokenfuse's
     trace columns: `ts_millis`, `model`, `agent_id`, `key_id` and `decision`.
-    No reduction: a model change is a fact about calls, not about runs.
+    No reduction: a model change is a fact about calls, not about runs. A
+    guardrail's cost row (`_COST_ONLY_DECISIONS`) repeats the model of a call
+    another row already holds, so it is not a second served call.
 
     A missing `agent_id`, `key_id` or `decision` column, or a null cell in one,
     reads as "" (unattributed, or not refused), the same as `read_parquet`. A
@@ -298,6 +313,8 @@ def read_served_models(path: str | Path) -> list[Any]:
         keys = column(_PARQUET_KEY_ID_COLUMN)
         decisions = column(_PARQUET_DECISION_COLUMN)
         for i in range(n):
+            if decisions[i] in _COST_ONLY_DECISIONS:
+                continue
             calls.append(
                 ServedCall(
                     ts_millis=ts[i],
@@ -378,6 +395,7 @@ def _read_parquet_records(path: str | Path) -> list[dict[str, Any]]:
                     step=step,
                     outcome=outcome,
                     cost_usd=cost_microusd / 1_000_000,
+                    cost_microusd=cost_microusd,
                     decision=decision,
                     # Identity and time are read where present and default to
                     # the same empty sentinel tokenfuse writes, never to a
@@ -462,6 +480,10 @@ def _reduce_call_rows(
     ordered = sorted(with_run_id, key=lambda row: (row.run_id or "", row.step))
     winner: dict[str, str] = {}
     total_cost: dict[str, float] = {}
+    # The same money in the trace's own unit, added as integers: what
+    # `outcome_rows` totals, so no float stands between the file and it.
+    total_micro: dict[str, int] = {}
+    blocked: dict[str, int] = {}
     # Reliability facts, accumulated in the SAME pass and by the same rule the
     # cost total uses, so a record can never describe one scan of a run and a
     # different scan of the same run.
@@ -478,7 +500,12 @@ def _reduce_call_rows(
         total_cost[run_id] = total_cost.get(run_id, 0.0) + (
             0.0 if _is_blocked_decision(row.decision) else row.cost_usd
         )
-        calls[run_id] = calls.get(run_id, 0) + 1
+        total_micro[run_id] = total_micro.get(run_id, 0) + (
+            0 if _is_blocked_decision(row.decision) else row.cost_microusd
+        )
+        calls[run_id] = calls.get(run_id, 0) + (row.decision not in _COST_ONLY_DECISIONS)
+        if _is_blocked_decision(row.decision):
+            blocked[run_id] = blocked.get(run_id, 0) + 1
         if is_refused_decision(row.decision):
             refused[run_id] = refused.get(run_id, 0) + 1
         if row.decision == _HOLD_DECISION:
@@ -507,10 +534,14 @@ def _reduce_call_rows(
             {
                 "outcome": winner.get(run_id, UNTAGGED),
                 "cost_usd": total_cost[run_id],
+                "cost_microusd": total_micro[run_id],
+                # None is "never tagged", apart from a tag spelled like it.
+                "label": winner.get(run_id),
                 "run_id": run_id,
                 "agent_id": agent_id,
                 "key_id": key_id,
                 "calls": calls.get(run_id, 0),
+                "blocked_calls": blocked.get(run_id, 0),
                 "refused_calls": refused.get(run_id, 0),
                 "held_calls": held.get(run_id, 0),
                 "first_ts_millis": first_ts.get(run_id),
@@ -523,10 +554,13 @@ def _reduce_call_rows(
             {
                 "outcome": row.outcome,
                 "cost_usd": 0.0 if _is_blocked_decision(row.decision) else row.cost_usd,
+                "cost_microusd": 0 if _is_blocked_decision(row.decision) else row.cost_microusd,
+                "label": row.outcome or None,
                 "run_id": "",
                 "agent_id": row.agent_id,
                 "key_id": row.key_id,
-                "calls": 1,
+                "calls": 0 if row.decision in _COST_ONLY_DECISIONS else 1,
+                "blocked_calls": 1 if _is_blocked_decision(row.decision) else 0,
                 "refused_calls": 1 if is_refused_decision(row.decision) else 0,
                 "held_calls": 1 if row.decision == _HOLD_DECISION else 0,
                 "first_ts_millis": row.ts_millis,
@@ -613,3 +647,69 @@ def cost_per_outcome(records: Iterable[Mapping[str, Any]]) -> CostPerOutcomeRepo
     all_costs = [cost for costs in buckets.values() for cost in costs]
     overall = _summarize(OVERALL, all_costs)
     return CostPerOutcomeReport(by_outcome=by_outcome, overall=overall)
+
+
+_MICRO_PER_USD = 1_000_000
+
+
+def _record_microusd(value: Any) -> Decimal:
+    """A record's `cost_usd` in microdollars, exactly as written: not rounded."""
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation:
+        amount = Decimal("NaN")
+    if not amount.is_finite():
+        raise ValueError(f"cost_usd is not an amount: {value!r}")
+    return amount * _MICRO_PER_USD
+
+
+def outcome_rows(path: str | Path) -> list[dict[str, Any]]:
+    """Cost per outcome label in whole microdollars, for `cost-per-correct --json`.
+
+    One dict per label, in the shape and order of `tokenfuse outcomes --json`
+    (labels sorted, the runs without one last as `"outcome": None`), plus
+    `mean_cost_microusd`, the total divided by the runs and truncated as
+    tokenfuse truncates it.
+
+    From a trace (a `.parquet` file or a directory) the total is a sum of the
+    rows' integer microdollars and no float is involved. From an NDJSON or CSV
+    export the records' `cost_usd` values are added as decimals and each
+    label's total is rounded once, half to even; `calls` and `blocked_calls`
+    are None there, because such a record is a run and does not say.
+
+    Raises:
+        ImportError: If a trace is read and pyarrow is not installed.
+        ValueError: If a record's `cost_usd` is not a finite number, or the
+            extension is not one `load_records` knows.
+    """
+    p = Path(path)
+    trace = p.is_dir() or p.suffix.lower() in _PARQUET_SUFFIXES
+
+    buckets: dict[str | None, list[Mapping[str, Any]]] = {}
+    for rec in load_run_records(p) if trace else load_records(p):
+        if trace:
+            label = rec["label"]
+        else:
+            label = rec["outcome"]
+            label = None if label in (None, "", UNTAGGED) else str(label)
+        buckets.setdefault(label, []).append(rec)
+
+    rows: list[dict[str, Any]] = []
+    for label in sorted(buckets, key=lambda o: (o is None, o or "")):
+        runs = buckets[label]
+        if trace:
+            total = sum(r["cost_microusd"] for r in runs)
+        else:
+            exact = sum((_record_microusd(r["cost_usd"]) for r in runs), Decimal(0))
+            total = int(exact.to_integral_value(rounding=ROUND_HALF_EVEN))
+        rows.append(
+            {
+                "outcome": label,
+                "runs": len(runs),
+                "total_cost_microusd": total,
+                "mean_cost_microusd": total // len(runs),
+                "calls": sum(r["calls"] for r in runs) if trace else None,
+                "blocked_calls": sum(r["blocked_calls"] for r in runs) if trace else None,
+            }
+        )
+    return rows
