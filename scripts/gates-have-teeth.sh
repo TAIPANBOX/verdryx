@@ -285,6 +285,45 @@ run_case "lock-satisfies-pyproject: a pre-release pin reads as satisfying its fl
 	"$(py 'edit("requirements-dev.lock", "pytest==9.2.0", "pytest==8.0rc1")')" \
 	"older than pyproject.toml's floor"
 
+# --- cost per outcome is tokenfuse's figure (invariant 21) ----------------------
+#
+# The gate is the parity test itself. Each fault is one rule of the shared data
+# set broken in the reader, or a copy that is no longer tokenfuse's bytes.
+# Bytecode is off so a mutant is never served from a cache of the clean file.
+
+parity='PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_costper_parity.py'
+
+run_case "parity: a guardrail row counted as a call" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "calls.get(run_id, 0) + (row.decision not in _COST_ONLY_DECISIONS)", "calls.get(run_id, 0) + 1")')" \
+	"test_a_guardrail_row_is_spend_and_not_a_call"
+
+run_case "parity: a guardrail row counted as a served call" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "            if decisions[i] in _COST_ONLY_DECISIONS:\n                continue\n", "")')" \
+	"test_a_guardrail_row_is_not_a_served_call"
+
+run_case "parity: a blocked row's estimate counted as spend" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "0 if _is_blocked_decision(row.decision) else row.cost_microusd\n        )", "row.cost_microusd\n        )")')" \
+	"test_a_blocked_rows_label_counts_and_its_cost_does_not"
+
+run_case "parity: the first label wins instead of the highest step's" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "winner[run_id] = row.outcome", "winner.setdefault(run_id, row.outcome)")')" \
+	"test_the_label_is_that_of_the_highest_step"
+
+run_case "parity: a trace's total goes through a float" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "total = sum(r[\"cost_microusd\"] for r in runs)", "total = round(sum(r[\"cost_usd\"] for r in runs) * _MICRO_PER_USD)")')" \
+	"test_a_total_from_a_trace_never_passes_through_a_float"
+
+run_case "parity: each record is rounded before the sum" fail "$parity" \
+	"$(py 'edit("verdryx/costper.py", "sum((_record_microusd(r[\"cost_usd\"]) for r in runs), Decimal(0))", "sum((_record_microusd(r[\"cost_usd\"]).to_integral_value() for r in runs), Decimal(0))")')" \
+	"test_a_total_from_records_is_rounded_once_not_per_record"
+
+run_case "parity: a copy edited by hand" fail "$parity" \
+	"$(py 'edit("tests/parity/expected.json", "6018159", "6018160")')" \
+	"test_the_copies_are_the_bytes_source_names"
+
+run_case "parity: a comment in the reader changed" pass "$parity" \
+	"$(py 'edit("verdryx/costper.py", "# None is \"never tagged\"", "# None means \"never tagged\"")')"
+
 echo
 echo "=== and what they must NOT catch ==="
 

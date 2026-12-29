@@ -433,6 +433,21 @@ an absent invariant.
     *(test: every scenario of `features/model-swaps.feature` bound, the tests
     in `tests/test_swaps.py`; behavioural, so no gate script)*
 
+21. **Cost per outcome matches tokenfuse to the microdollar on the shared
+    data set.** `tests/parity/` holds byte-for-byte copies of tokenfuse's
+    `contracts/fixtures/outcomes` files, `SOURCE` naming the commit and each
+    sha256, and `verdryx cost-per-correct --json` over `calls.parquet` must
+    equal `expected.json`: runs, microdollars, calls and blocked calls per
+    label. So a run's label is the last non-empty one in `step` order; a
+    blocked row's label counts and its cost does not; a guardrail's cost row
+    is spend and not a call; runs without a label are their own `null` row;
+    and a trace's money is added as integers, never through a float. A change
+    of rule starts in tokenfuse and arrives here as a new copy, never as an
+    edit of one.
+    *(test: `tests/test_costper_parity.py`, every scenario of
+    `features/cost-per-outcome-parity.feature` bound to it; it fails rather
+    than skips without pyarrow; teeth cases in `scripts/gates-have-teeth.sh`)*
+
 ## Decisions that have no gate yet
 
 This list is debt, and it is here to stay visible rather than to be tidy.

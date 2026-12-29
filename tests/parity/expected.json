@@ -1,0 +1,30 @@
+[
+  {
+    "outcome": "abandoned",
+    "runs": 1,
+    "total_cost_microusd": 410007,
+    "calls": 2,
+    "blocked_calls": 1
+  },
+  {
+    "outcome": "case_resolved",
+    "runs": 5,
+    "total_cost_microusd": 6018159,
+    "calls": 13,
+    "blocked_calls": 0
+  },
+  {
+    "outcome": "escalated",
+    "runs": 1,
+    "total_cost_microusd": 4083,
+    "calls": 1,
+    "blocked_calls": 0
+  },
+  {
+    "outcome": null,
+    "runs": 1,
+    "total_cost_microusd": 95503,
+    "calls": 2,
+    "blocked_calls": 0
+  }
+]
